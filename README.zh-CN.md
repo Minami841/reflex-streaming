@@ -6,7 +6,7 @@ Reflex 是一个低延迟远程桌面串流项目。Windows 和 Linux 主机都�
 
 ## 下载
 
-从 [GitHub Releases](https://github.com/Minami841/reflex-streaming/releases) 下载 Windows、Linux 和 Android 安装包。源码仓库不包含构建产物，发行包的 SHA-256 校验值随版本一同发布。
+后续发布的 Windows、Linux 和 Android 安装包会放在 [GitHub Releases](https://github.com/Minami841/reflex-streaming/releases)。当前源码仓库不包含构建产物，发行包的 SHA-256 校验值会随版本一同发布。
 
 ## 快速启动
 

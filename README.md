@@ -169,7 +169,7 @@ The browser opens `reflex-input-motion` as an unordered, zero-retransmit DataCha
 
 ## Build release packages
 
-Run `pnpm install --frozen-lockfile` inside `host/`, then run `pnpm dist:win` on Windows for an x64 installer or `pnpm dist:linux` on Debian or Ubuntu with `dpkg-deb` available for an amd64 package. Artifacts go to `release/`. Published installers are available from [GitHub Releases](https://github.com/Minami841/reflex-streaming/releases). The Linux package declares `xdotool` as a dependency. Windows builds from this workspace are unsigned.
+Run `pnpm install --frozen-lockfile` inside `host/`, then run `pnpm dist:win` on Windows for an x64 installer or `pnpm dist:linux` on Debian or Ubuntu with `dpkg-deb` available for an amd64 package. Artifacts go to `release/`. When packaged builds are published, they will be listed on [GitHub Releases](https://github.com/Minami841/reflex-streaming/releases). This source repository excludes generated build artifacts. The Linux package declares `xdotool` as a dependency. Windows builds from this workspace are unsigned.
 
 To build a signed Android APK, set `REFLEX_ANDROID_KEYSTORE`, `REFLEX_ANDROID_STORE_PASSWORD`, `REFLEX_ANDROID_KEY_ALIAS`, and `REFLEX_ANDROID_KEY_PASSWORD` in the build environment. Run `gradlew :app:assembleRelease` from `android/`. Reuse the release key for updates. An APK signed with another key, including the debug key, requires a separate install. The release app uses HTTPS for its server connection. The debug APK supports local HTTP testing.
 
