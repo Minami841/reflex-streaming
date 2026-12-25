@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0b0d12" />
+    <title>Reflex · 远程串流</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <section class="auth-overlay" id="auth-overlay" aria-labelledby="login-title">
+      <div class="login-card">
+        <a class="brand login-brand" href="/" aria-label="Reflex 首页">
+          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><path d="M17.6 3.5 7 17.1h7.2l-.6 11.4L25 14.9h-7.3l-.1-11.4Z" fill="currentColor"/></svg></span>
+          <span class="brand-name">reflex<span>.</span></span>
+        </a>
+        <div class="eyebrow">REMOTE PLAY · ANYWHERE</div>
+        <h1 id="login-title">登录 Reflex</h1>
+        <p class="login-intro">登录后查看在线主机并选择设备连接。</p>
+        <form id="login-form">
+          <label for="login-username">账号</label>
+          <input id="login-username" name="username" type="text" autocomplete="username" required />
+          <label for="login-password">密码</label>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" minlength="12" required />
+          <p class="form-error" id="login-error" role="alert"></p>
+          <button class="connect-button" id="login-button" type="submit"><span class="button-spinner"></span><span class="button-label">登录</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+        </form>
+        <button class="auth-mode-button" id="auth-mode-button" type="button" hidden>创建账号</button>
+        <div class="login-security"><span class="note-check"><svg viewBox="0 0 16 16"><path d="m3 8 3.2 3.2L13 4.8"/></svg></span><span>仅已登录用户可以查看设备目录</span></div>
+      </div>
+    </section>
+
+    <div class="app-shell">
+      <aside class="sidebar">
+        <a class="brand" href="/" aria-label="Reflex 首页">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none"><path d="M17.6 3.5 7 17.1h7.2l-.6 11.4L25 14.9h-7.3l-.1-11.4Z" fill="currentColor"/></svg>
+          </span>
+          <span class="brand-name">reflex<span>.</span></span>
+        </a>
+
+        <div class="nav-caption">工作区</div>
+        <nav class="nav-list" aria-label="主导航">
+          <a class="nav-item active" href="#connect">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M8 20h8M12 16.5V20"/></svg>
+            <span>串流</span>
+          </a>
+          <a class="nav-item" href="#guide">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8.3h.01"/></svg>
+            <span>使用指南</span>
+          </a>
+        </nav>
+
+        <div class="sidebar-bottom">
+          <div class="server-status"><span class="status-dot"></span><span id="server-status-label">服务在线</span></div>
+          <div class="sidebar-meta">REFLEX WEB · P0</div>
+        </div>
+      </aside>
+
+      <main class="main-content">
+        <header class="topbar">
+          <div class="breadcrumbs"><span>工作区</span><span class="crumb-divider">/</span><strong>串流</strong></div>
+          <div class="topbar-right">
+            <span class="transport-badge"><span class="transport-dot"></span>WebRTC 接收端</span>
+            <span class="account-name" id="account-name"></span>
+            <button class="avatar" id="logout-button" title="退出登录" aria-label="退出登录">R</button>
+          </div>
+        </header>
+
+        <div class="page-content">
+          <section class="page-heading">
+            <div>
+              <div class="eyebrow">REMOTE PLAY · ANYWHERE</div>
+              <h1>串流空间</h1>
+              <p>连接你的游戏主机，在任意屏幕上继续游戏。</p>
+            </div>
+          <div class="latency-pill"><span class="pulse-ring"></span><span>为实时串流优化</span></div>
+          </section>
+
+          <section class="stream-layout" id="connect">
+            <div class="stream-stage" id="stream-stage" tabindex="-1">
+              <video id="remote-video" autoplay playsinline></video>
+              <div class="stage-shade"></div>
+              <div class="stage-topline">
+                <div class="live-chip"><span></span>实时画面</div>
+                <div class="stage-controls">
+                  <button class="icon-button" id="fullscreen-button" aria-label="全屏" title="全屏"><svg viewBox="0 0 24 24"><path d="M8 4H4v4M16 4h4v4M20 16v4h-4M4 16v4h4"/></svg></button>
+                </div>
+              </div>
+              <div class="stream-empty" id="stream-empty">
+                <div class="empty-visual">
+                  <div class="empty-orbit orbit-one"></div>
+                  <div class="empty-orbit orbit-two"></div>
+                  <div class="empty-screen">
+                    <svg viewBox="0 0 40 40" aria-hidden="true"><rect x="5" y="7" width="30" height="21" rx="3"/><path d="M14 34h12M20 28v6"/><path d="m17 14 8 4-8 4v-8Z" fill="currentColor" stroke="none"/></svg>
+                  </div>
+                </div>
+                <h2 id="stage-title">画面准备就绪</h2>
+                <p id="stage-message">从在线设备中选择一台主机开始连接。</p>
+                <div class="stage-hint"><kbd>⌘</kbd><span>连接后支持键盘、鼠标与手柄控制</span></div>
+              </div>
+              <div class="stage-footer">
+                <div class="stream-device"><span class="device-icon"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M8 20h8M12 16.5V20"/></svg></span><span id="connected-device">尚未连接主机</span></div>
+                <div class="stage-metrics"><span id="resolution-metric">—</span><span id="fps-metric">— FPS</span><span id="bitrate-metric" title="接收视频码率">— Mbps</span><span id="latency-metric" title="网络往返延迟">— ms RTT</span><span id="route-metric" title="当前媒体传输路径">—</span></div>
+              </div>
+            </div>
+
+            <aside class="connect-card">
+              <div class="card-heading">
+                <div class="card-icon"><svg viewBox="0 0 24 24"><path d="M7 7.5a5 5 0 0 1 10 0v9a5 5 0 0 1-10 0v-9Z"/><path d="M9.5 11h.01M14.5 11h.01M10 15h4"/></svg></div>
+                <div><h2>设备列表</h2><p>选择一台在线的 Windows 或 Linux 主机</p></div>
+                <button class="refresh-button" id="refresh-devices" type="button" aria-label="刷新设备列表" title="刷新设备列表"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.7 9A7 7 0 0 1 18 6.7L20 12M4 12l2 5.3A7 7 0 0 0 18.3 15"/></svg></button>
+              </div>
+              <div class="device-list" id="device-list" aria-live="polite"><div class="device-list-loading"><span class="small-spinner"></span>正在加载设备…</div></div>
+              <p class="form-error" id="connect-error" role="alert"></p>
+              <button class="device-connect" id="disconnect-button" type="button" hidden>断开连接</button>
+
+              <div class="connection-note"><span class="note-check"><svg viewBox="0 0 16 16"><path d="m3 8 3.2 3.2L13 4.8"/></svg></span><span>优先直连，必要时通过中继转发</span></div>
+              <div class="card-divider"></div>
+              <div class="need-help"><div class="help-icon"><svg viewBox="0 0 24 24"><path d="M8.5 9a3.5 3.5 0 0 1 7 0c0 2.4-3.5 2.6-3.5 5"/><path d="M12 17.5h.01"/><circle cx="12" cy="12" r="9"/></svg></div><div><strong>设备没有出现？</strong><span>请确认主机 Reflex Host 已登录并保持在线。</span></div></div>
+            </aside>
+          </section>
+
+          <section class="lower-grid" id="guide">
+            <article class="info-card network-card">
+              <div class="info-card-title"><div><span class="mini-label">CONNECTION</span><h3>连接状态</h3></div><span class="state-tag" id="connection-state">待连接</span></div>
+              <div class="network-visual">
+                <div class="network-node node-viewer"><span><svg viewBox="0 0 24 24"><rect x="4" y="4.5" width="16" height="11" rx="2"/><path d="M9 19.5h6M12 15.5v4"/></svg></span><small>浏览器</small></div>
+                <div class="network-path"><div class="path-line"></div><div class="path-packet"></div><span id="path-label">等待主机</span></div>
+                <div class="network-node node-host"><span><svg viewBox="0 0 24 24"><rect x="4" y="3.5" width="16" height="7" rx="1.5"/><rect x="4" y="13.5" width="16" height="7" rx="1.5"/><path d="M7 7h.01M7 17h.01M10 7h7M10 17h7"/></svg></span><small>你的主机</small></div>
+              </div>
+              <div class="network-foot"><span><i class="legend-direct"></i>直连优先</span><span><i class="legend-relay"></i>TURN 中继备用</span></div>
+            </article>
+            <article class="info-card controls-card">
+              <div class="info-card-title"><div><span class="mini-label">INPUT</span><h3>控制方式</h3></div><span class="control-count">键鼠 · 手柄</span></div>
+              <div class="control-list">
+                <div class="control-row"><span class="control-symbol keyboard-symbol"><svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2"/><path d="M6 9h.01M9 9h.01M12 9h.01M15 9h.01M18 9h.01M7 12h.01M10 12h.01M13 12h.01M16 12h.01M9 15h6"/></svg></span><div><strong>键盘与鼠标</strong><span>点击画面后开始控制</span></div><kbd>⌨</kbd></div>
+                <div class="control-row"><span class="control-symbol gamepad-symbol"><svg viewBox="0 0 24 24"><path d="M7 9h10a4 4 0 0 1 3.8 5.3l-.7 2.1a2 2 0 0 1-3.2.9l-2.1-1.8h-5.6l-2.1 1.8a2 2 0 0 1-3.2-.9l-.7-2.1A4 4 0 0 1 7 9Z"/><path d="M7.5 12v3M6 13.5h3M16.5 12h.01M18.5 14h.01"/></svg></span><div><strong>游戏手柄</strong><span>连接后自动识别</span></div><kbd>⌘</kbd></div>
+              </div>
+            </article>
+          </section>
+
+          <footer class="page-footer"><span>REFLEX STREAMING · P0 PREVIEW</span><span>低延迟 · 安全连接 · 随时开玩</span></footer>
+        </div>
+      </main>
+    </div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

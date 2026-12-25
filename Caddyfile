@@ -1,0 +1,4 @@
+{$REFLEX_DOMAIN} {
+    encode zstd gzip
+    reverse_proxy reflex:4173
+}

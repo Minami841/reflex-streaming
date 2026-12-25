@@ -1,0 +1,158 @@
+# Reflex 中文说明
+
+Reflex 是一个低延迟远程桌面串流项目。Windows 和 Linux 主机都可以发布本机桌面，也可以在左侧设备列表中连接并控制另一台主机。Android 和网页端负责接收画面及发送控制输入。
+
+同一个账号名下的设备可以直接连接。其他账号发起连接时，发布端会显示允许或拒绝请求。
+
+## 下载
+
+从 [GitHub Releases](https://github.com/Minami841/reflex-streaming/releases) 下载 Windows、Linux 和 Android 安装包。源码仓库不包含构建产物，发行包的 SHA-256 校验值随版本一同发布。
+
+## 快速启动
+
+### Windows
+
+安装并打开 Reflex。在服务器地址中填写运行 Reflex 服务端的地址，填写账号密码，并给本机设置一个容易辨认的名称。登录后，设备会出现在左侧列表中。
+
+### Linux
+
+安装 Debian 或 Ubuntu 包：
+
+```sh
+sudo apt install ./Reflex-0.1.0-linux-amd64.deb
+```
+
+启动应用菜单中的 Reflex，或运行 `reflex`。需要使用 X11/XWayland 输入注入时，安装包会安装 `xdotool`。Wayland 桌面采集依赖桌面提供 PipeWire 门户。
+
+### Android
+
+安装已签名 APK，填写服务端地址和账号密码。登录后选择在线的 Windows 或 Linux 设备。
+
+- Android 模拟器访问同一台开发机上的服务端时，地址填 `http://10.0.2.2:4173`。
+- Windows 上运行的 Reflex Host 和服务端在同一台机器时，地址填 `http://127.0.0.1:4173`。
+- 手机需要使用手机可以访问的电脑局域网 IPv4/IPv6 地址。
+- 正式 APK 只允许 HTTPS 服务。Debug APK 可连接本地 HTTP 测试服务。
+
+串流画面会全屏显示，横竖方向随远程桌面调整。视频默认完整适配屏幕。双指缩放和平移画面，单指操作远程鼠标。右上角的 **统计** 按钮显示分辨率、帧率、实际接收码率、RTT 和网络路径。**按键** 会显示虚拟按键，**断开** 会结束观看并回到设备列表。
+
+### Windows 和 Linux 双向串流
+
+先在两台电脑分别打开并登录 Reflex。两边都在设备目录登记后，点击左侧对端设备旁的 **连接**。新开出的远程窗口负责观看和控制，本机 Host 继续在线，仍能接收来自 Android、网页或其他电脑的连接。
+
+## 本地测试服务
+
+项目根目录的 `scripts/start-reflex-local.ps1` 会按需启动 Ubuntu WSL 中的 Docker Engine 和 Reflex 本地 Docker Compose 服务。运行它之前，在根目录 `.env` 中设置本地管理员账号和密码。服务仅在 Windows 的 IPv4/IPv6 回环地址提供 HTTP 访问。
+
+启动：
+
+```powershell
+.\scripts\start-reflex-local.ps1
+```
+
+服务就绪后，浏览器或 Windows Host 使用 `http://127.0.0.1:4173`，Android 模拟器使用 `http://10.0.2.2:4173`。按提示结束服务或使用 `scripts/stop-reflex-local.ps1`，会停止本地 Compose、Docker 和 WSL。
+
+也可以直接使用 Node.js 运行服务端：
+
+```powershell
+$env:REFLEX_ADMIN_USERNAME = 'reflex-admin'
+$env:REFLEX_ADMIN_PASSWORD = 'your-private-password'
+$env:REFLEX_ALLOW_REGISTRATION = 'true'
+pnpm install
+pnpm start
+```
+
+服务端用 `STATE_FILE` 指定账号和设备目录的数据文件。不要把包含正式账号的 `data/reflex-state.json` 用作临时测试状态。
+
+## IPv4/IPv6 VPS 部署
+
+先为 `REFLEX_DOMAIN` 和 `TURN_DOMAIN` 配置 DNS A 记录。具备公网路由 IPv6 时，再添加 AAAA 记录并设置 `REFLEX_DOCKER_IPV6=true`。复制根目录的 `.env.example` 为 `.env`，配置域名、长随机 `TURN_SECRET`、初始管理员账号和安全密码。
+
+```sh
+docker compose up -d --build
+```
+
+生产 Compose 包含三个服务。Reflex 提供页面和信令，Caddy 提供 HTTPS/WSS，coturn 为 WebRTC 无法直连的连接提供 TURN 中继。系统网络防火墙需要允许下列端口：
+
+| 协议 | 端口 | 用途 |
+| --- | --- | --- |
+| TCP | 80, 443 | HTTP 入口与 HTTPS/WSS |
+| UDP | 443 | HTTP/3 |
+| TCP、UDP | 3478 | TURN 信令 |
+| UDP | 49160–49200 | TURN 媒体中继端口 |
+
+默认 TURN 地址会包含 3478 UDP 和 TCP。如果 VPS 在 NAT 后面，设置 `TURN_EXTERNAL_IP=公网IPv4/主机内网IPv4`，并为 TCP/UDP 3478 与 UDP 49160–49200 转发对应端口。需要发布自定义 TURN 地址时，在 `.env` 中设置 `REFLEX_TURN_URLS`，逗号分隔多个 `turn:` 地址。
+
+IPv4-only VPS 可供有 IPv4 的客户端连接。如果两个 WebRTC 对端有可用的 IPv6 路由，媒体也可以直接走 IPv6。只支持 IPv6 的客户端仍需要可达的 IPv6 服务地址或 IPv4/IPv6 转换服务。
+
+## 低延迟与手柄
+
+桌面 Host 的 **串流质量** 页面可以设置画质帧率上限、桌面声音以及视频编码策略。
+
+- **帧率优先** 是默认策略。网络拥塞时优先保持画面更新速度。
+- **分辨率优先** 在网络支持时尽量保持清晰度。
+- 码率上限可选自动、3、6、10、16 或 25 Mbps，可在串流过程中调整。分辨率和帧率预设需要重新连接后生效。
+
+Web、Windows、Linux 的标准手柄左摇杆映射为 WASD，面键映射为 J/K/U/I。方向键、肩键、扳机和菜单键映射为方向键、Q/E、Shift/Space 和常用键。Android 实体手柄支持方向键、A/B/X/Y、L1/R1、Start 和 Select，界面也提供虚拟按钮。
+
+这些输入会作为键盘按键和鼠标事件发送，适用于接受键鼠输入的游戏。需要原生 Xbox 控制器接口的游戏还需要虚拟手柄驱动接入。本版本没有该驱动。使用焦点在主机桌面、系统权限允许的应用，并以自己的主机账号登录。
+
+## 密码与账号
+
+- 桌面登录成功后会尝试使用操作系统密钥存储加密记住密码。Linux 使用桌面密钥环，WSL 可使用 Windows 用户级 DPAPI 加密。系统没有可用密钥存储时会提示密码未保存。
+- Android 使用加密偏好存储凭据。
+- 网页端依赖浏览器密码管理器及其保存提示设置。
+- 服务端密码使用加盐 scrypt 哈希。登录会话通过 HTTP-only、SameSite Cookie 传递。
+- 初始管理员账号由 `REFLEX_ADMIN_USERNAME` 和 `REFLEX_ADMIN_PASSWORD` 建立。公网上部署时，只有需要注册新账号才设置 `REFLEX_ALLOW_REGISTRATION=true`。
+
+## 从源码构建
+
+### Windows 和 Linux 桌面 Host
+
+需要 Node.js 22 或更新版本。在项目 `host/` 目录执行：
+
+```sh
+pnpm install --frozen-lockfile
+pnpm start
+```
+
+构建安装包：
+
+```powershell
+pnpm dist:win
+pnpm dist:linux
+```
+
+`dist:win` 在 Windows x64 构建 NSIS 安装程序。`dist:linux` 在 Debian 或 Ubuntu amd64 上构建 DEB 文件。两个命令都把构建结果写到根目录 `release/`。Linux 还需要 `dpkg-deb`。
+
+### Android
+
+需要 JDK 17、Android SDK Platform 35、Build Tools 35.0.0 和 Platform Tools。在 `android/` 目录构建和检查：
+
+```powershell
+.\gradlew.bat lintDebug assembleDebug assembleDebugAndroidTest
+.\gradlew.bat assembleRelease
+```
+
+Release 构建需要设置 `REFLEX_ANDROID_KEYSTORE`、`REFLEX_ANDROID_STORE_PASSWORD`、`REFLEX_ANDROID_KEY_ALIAS` 和 `REFLEX_ANDROID_KEY_PASSWORD`。签名密钥需要安全备份，并在后续版本继续使用同一密钥。当前工作区生成的 Release APK 使用本机构建密钥，不是面向商店发布的公共签名。
+
+测试已通过 UI Automator 实际操作 Android 登录、设备选择、连接和统计面板。使用公开接收端时，仪器测试会要求主机账号自动接受连接。
+
+### 服务端和 Compose 配置检查
+
+```sh
+pnpm test
+```
+
+测试覆盖账号与权限、设备目录、连接批准和同账号直连、信令隔离、IPv4/IPv6 回环与控制按键映射。容器配置可使用 `docker compose config` 检查；完整 VPS 验收还需要公网 DNS、VPS 防火墙以及外网客户端。
+
+## 文件校验
+
+```powershell
+Get-FileHash .\release\Reflex-0.1.0-win-x64.exe -Algorithm SHA256
+```
+
+Windows 安装程序未进行代码签名。Android Release 包只连接 HTTPS 服务，本地 HTTP 测试请使用 Debug 包。
+
+## 许可证
+
+Reflex 使用 MIT 许可证，详见 [LICENSE](LICENSE)。

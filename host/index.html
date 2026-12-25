@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self' http: https: ws: wss:; media-src 'self' blob:;" />
+    <title>Reflex Host</title>
+    <link rel="stylesheet" href="renderer.css" />
+  </head>
+  <body>
+    <section class="auth-overlay" id="auth-overlay" aria-labelledby="login-title">
+      <form class="login-card" id="login-form">
+        <a class="brand login-brand" href="#" aria-label="Reflex Host">
+          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M17.6 3.5 7 17.1h7.2l-.6 11.4L25 14.9h-7.3l-.1-11.4Z"/></svg></span>
+          <span class="brand-name">reflex<span>.</span><small>HOST</small></span>
+        </a>
+        <div class="eyebrow" id="login-platform-label">WINDOWS DESKTOP HOST</div>
+        <h1 id="login-title">连接到 Reflex</h1>
+        <p class="login-intro">登录后可共享本机桌面，也可连接其他在线设备。</p>
+        <label for="server-url">服务器地址</label>
+        <input id="server-url" name="server-url" type="url" autocomplete="url" value="http://127.0.0.1:4173" required />
+        <label for="device-name">设备名称</label>
+        <input id="device-name" name="device-name" type="text" maxlength="48" autocomplete="off" required />
+        <label for="username">账号</label>
+        <input id="username" name="username" type="text" autocomplete="username" required />
+        <label for="password">密码</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required />
+        <label class="console-toggle" for="keep-console-visible"><input id="keep-console-visible" type="checkbox" /><span>连接时保持主机控制台可见</span></label>
+        <p class="form-error" id="login-error" role="alert"></p>
+        <button class="primary-button" id="login-button" type="submit"><span class="spinner"></span><span>登录并上线</span><svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+        <div class="security-note"><span class="check-mark">✓</span>同一账号的设备可直接连接</div>
+        <p id="password-storage-note" class="form-error" hidden>系统密钥环不可用，密码未保存。</p>
+      </form>
+    </section>
+
+    <div class="app-shell" id="app-shell">
+      <aside class="sidebar">
+        <a class="brand" href="#" aria-label="Reflex Host">
+          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M17.6 3.5 7 17.1h7.2l-.6 11.4L25 14.9h-7.3l-.1-11.4Z"/></svg></span>
+          <span class="brand-name">reflex<span>.</span><small>HOST</small></span>
+        </a>
+        <div class="nav-caption">主机</div>
+        <div class="nav-item active"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M8 20h8M12 16.5V20"/></svg><span>串流状态</span></div>
+        <section class="sidebar-devices" aria-labelledby="sidebar-devices-title">
+          <h2 id="sidebar-devices-title">设备列表</h2>
+          <p id="sidebar-devices-state" role="status">正在加载设备…</p>
+          <p id="sidebar-viewer-error" class="sidebar-viewer-error" role="alert" hidden></p>
+          <ul id="sidebar-devices-list"></ul>
+        </section>
+        <div class="sidebar-bottom">
+          <div class="host-status-line"><span class="state-dot" id="sidebar-state-dot"></span><span id="sidebar-state-text">尚未登录</span></div>
+          <div class="host-account" id="sidebar-account">REFLEX HOST</div>
+        </div>
+      </aside>
+
+      <main class="main-panel">
+        <header class="topbar">
+          <div class="breadcrumb"><span>主机</span><span class="slash">/</span><strong>串流状态</strong></div>
+          <div class="top-actions"><span class="connection-badge"><i id="top-status-dot"></i><span id="top-status-text">离线</span></span><button class="avatar" id="logout-button" title="退出主机">R</button></div>
+        </header>
+
+        <div class="content">
+          <section class="heading-row">
+            <div><div class="eyebrow">DESKTOP STREAMING · P0</div><h1>主机控制台</h1><p>管理桌面发布与观看请求。</p></div>
+            <div class="device-chip"><span class="device-chip-icon"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M8 20h8M12 16.5V20"/></svg></span><span><strong id="device-title">Gaming PC</strong><small id="platform-label">Windows 主机</small></span></div>
+          </section>
+
+          <section class="host-grid">
+            <article class="preview-card">
+              <div class="preview-top"><span class="preview-label"><i id="preview-dot"></i><span id="preview-status">等待连接</span></span><button class="stop-button" id="stop-button" type="button" hidden>结束串流</button></div>
+              <video id="host-preview" autoplay muted playsinline></video>
+              <div class="preview-empty" id="preview-empty"><div class="display-icon"><svg viewBox="0 0 40 40"><rect x="5" y="7" width="30" height="21" rx="3"/><path d="M14 34h12M20 28v6"/><path d="m17 14 8 4-8 4v-8Z" fill="currentColor" stroke="none"/></svg></div><h2 id="preview-title">桌面尚未发布</h2><p id="preview-message">设备上线后会在这里显示串流状态。</p></div>
+              <div class="preview-footer"><span id="host-device-name">离线</span><span class="stream-metrics"><span id="host-resolution">—</span><i></i><span id="host-fps">— FPS</span></span></div>
+            </article>
+
+            <aside class="request-card">
+              <div class="card-title"><div><span class="mini-label">ACCESS CONTROL</span><h2>其他账号的观看请求</h2></div><span class="request-count" id="request-count">0</span></div>
+              <div class="request-empty" id="request-empty"><span class="empty-shield"><svg viewBox="0 0 24 24"><path d="M12 3 19 6v5c0 5-3 8.5-7 10-4-1.5-7-5-7-10V6l7-3Z"/><path d="M9 12h6M12 9v6"/></svg></span><strong>等待观看请求</strong><span>其他设备申请串流时会显示在这里。</span></div>
+              <div class="request-list" id="request-list"></div>
+              <div class="request-footer"><span class="check-mark">✓</span><span>同一账号的设备会自动连接</span></div>
+            </aside>
+          </section>
+
+          <section class="detail-grid">
+            <article class="detail-card device-detail">
+              <div class="card-title"><div><span class="mini-label">DEVICE</span><h2>设备信息</h2></div><span class="online-tag" id="online-tag">离线</span></div>
+              <div class="device-detail-row"><span class="detail-icon"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M8 20h8M12 16.5V20"/></svg></span><div><strong id="detail-device-name">Gaming PC</strong><span id="detail-device-owner">等待登录</span></div></div>
+              <div class="device-id-row"><span>DEVICE ID</span><code id="device-id">尚未分配</code></div>
+            </article>
+            <article class="detail-card stream-detail">
+              <div class="card-title"><div><span class="mini-label">STREAM SETTINGS</span><h2>串流质量</h2></div></div>
+              <div class="quality-control"><div><strong>画质</strong><span>采集分辨率与帧率上限</span></div><select id="quality-select"><option value="1080p60">1080p · 60 FPS</option><option value="1080p30">1080p · 30 FPS</option><option value="720p60">720p · 60 FPS</option><option value="720p30">720p · 30 FPS</option></select></div>
+              <label class="quality-control" for="video-priority"><span><strong>编码优先级</strong><span>网络波动时优先保留的内容</span></span><select id="video-priority"><option value="motion">帧率优先</option><option value="detail">分辨率优先</option></select></label>
+              <label class="quality-control" for="bitrate-limit"><span><strong>视频码率上限</strong><span>串流中也可以调整</span></span><select id="bitrate-limit"><option value="auto">自动</option><option value="3">3 Mbps</option><option value="6">6 Mbps</option><option value="10">10 Mbps</option><option value="16">16 Mbps</option><option value="25">25 Mbps</option></select></label>
+              <p class="form-error" id="encoder-status" role="status" hidden></p>
+              <label class="audio-toggle"><span class="toggle-copy"><strong>桌面声音</strong><span id="audio-description">共享系统音频</span></span><input id="audio-toggle" type="checkbox" checked /><span class="toggle-track"></span></label>
+            </article>
+          </section>
+          <footer class="page-footer"><span id="host-platform-footer">REFLEX WINDOWS HOST · P0</span><span>屏幕采集 · 硬件编码 · 安全批准</span></footer>
+        </div>
+      </main>
+    </div>
+    <script src="renderer.js"></script>
+  </body>
+</html>

@@ -1,0 +1,22 @@
+services:
+  reflex:
+    build: .
+    restart: unless-stopped
+    environment:
+      PORT: 4173
+      STATE_FILE: /data/reflex-state.json
+      REFLEX_ADMIN_USERNAME: ${REFLEX_ADMIN_USERNAME:-reflex-admin}
+      REFLEX_ADMIN_PASSWORD: ${REFLEX_ADMIN_PASSWORD:?Set REFLEX_ADMIN_PASSWORD to at least 12 characters}
+      REFLEX_ALLOW_REGISTRATION: "true"
+    ports:
+      - "127.0.0.1:4173:4173"
+      - "[::1]:4173:4173"
+    volumes:
+      - reflex_local_data:/data
+
+volumes:
+  reflex_local_data:
+
+networks:
+  default:
+    enable_ipv6: true

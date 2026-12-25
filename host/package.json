@@ -1,0 +1,35 @@
+{
+  "name": "reflex-desktop-host",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reflex remote desktop streaming for Windows and Linux",
+  "author": "Reflex",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win --x64",
+    "dist:linux": "sh ../scripts/package-linux.sh"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  },
+  "build": {
+    "appId": "com.reflex.streaming.host",
+    "productName": "Reflex",
+    "directories": { "output": "../release" },
+    "artifactName": "Reflex-${version}-${os}-${arch}.${ext}",
+    "files": ["*.cjs", "index.html", "renderer.js", "renderer.css", "fonts/**"],
+    "extraResources": [{ "from": "input-helper.ps1" }],
+    "npmRebuild": false,
+    "win": { "target": ["nsis"], "signAndEditExecutable": false },
+    "nsis": { "oneClick": false, "perMachine": false },
+    "linux": { "target": ["dir"], "category": "Network" }
+  }
+}

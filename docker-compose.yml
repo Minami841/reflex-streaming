@@ -1,0 +1,59 @@
+services:
+  reflex:
+    build: .
+    restart: unless-stopped
+    environment:
+      PORT: 4173
+      TURN_URL: "${REFLEX_TURN_URLS:-turn:${TURN_DOMAIN:?Set TURN_DOMAIN}:3478?transport=udp,turn:${TURN_DOMAIN}:3478?transport=tcp}"
+      TURN_SECRET: ${TURN_SECRET:?Set TURN_SECRET}
+      STATE_FILE: /data/reflex-state.json
+      REFLEX_ADMIN_USERNAME: ${REFLEX_ADMIN_USERNAME}
+      REFLEX_ADMIN_PASSWORD: ${REFLEX_ADMIN_PASSWORD}
+      REFLEX_ALLOW_REGISTRATION: ${REFLEX_ALLOW_REGISTRATION:-false}
+    expose:
+      - "4173"
+    volumes:
+      - reflex_data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+
+  turn:
+    image: coturn/coturn:4.7.0
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      TURN_DOMAIN: ${TURN_DOMAIN:?Set TURN_DOMAIN}
+      TURN_SECRET: ${TURN_SECRET:?Set TURN_SECRET}
+      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
+    entrypoint: ["/bin/sh", "/etc/reflex/start-turn.sh"]
+    volumes:
+      - ./scripts/start-turn.sh:/etc/reflex/start-turn.sh:ro
+
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    depends_on:
+      reflex:
+        condition: service_healthy
+    environment:
+      REFLEX_DOMAIN: ${REFLEX_DOMAIN:?Set REFLEX_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  reflex_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  default:
+    enable_ipv6: ${REFLEX_DOCKER_IPV6:-false}
