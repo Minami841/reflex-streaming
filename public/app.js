@@ -22,6 +22,12 @@ const fpsMetric = document.querySelector('#fps-metric');
 const bitrateMetric = document.querySelector('#bitrate-metric');
 const latencyMetric = document.querySelector('#latency-metric');
 const routeMetric = document.querySelector('#route-metric');
+const qualityDialog = document.querySelector('#quality-dialog');
+const qualityForm = document.querySelector('#quality-form');
+const qualityStatus = document.querySelector('#quality-status');
+const qualityApply = document.querySelector('#quality-apply');
+const guideDialog = document.querySelector('#guide');
+const qualityPreferenceKey = 'reflex-viewer-quality';
 
 let socket;
 let peerConnection;
@@ -39,6 +45,21 @@ let selectedDevice;
 let registrationEnabled = false;
 let accountMode = 'login';
 let pendingDeviceId = desktopDeviceId;
+let qualityChannel;
+let qualitySupported = false;
+let qualityTimer;
+let qualityRequestId = 0;
+let pendingQualityId;
+
+try {
+  const preferences = JSON.parse(localStorage.getItem(qualityPreferenceKey));
+  for (const select of qualityForm.querySelectorAll('select')) {
+    const value = String(preferences?.[select.name]);
+    if ([...select.options].some((option) => option.value === value)) select.value = value;
+  }
+} catch {}
+let qualityPreferences = readQualityPreferences();
+qualityStatus.textContent = '可在连接前保存偏好。';
 
 if (desktopDeviceId) {
   document.body.classList.add('direct-viewer');
@@ -69,13 +90,28 @@ logoutButton.addEventListener('click', signOut);
 refreshDevicesButton.addEventListener('click', loadDevices);
 disconnectButton.addEventListener('click', resetSession);
 
+document.querySelector('#quality-button').addEventListener('click', () => openViewerDialog(qualityDialog));
+for (const button of document.querySelectorAll('[data-open-guide]')) {
+  button.addEventListener('click', () => openViewerDialog(guideDialog));
+}
+for (const dialog of [qualityDialog, guideDialog]) {
+  dialog.addEventListener('close', startGamepadPolling);
+}
+qualityForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  qualityPreferences = readQualityPreferences();
+  try { localStorage.setItem(qualityPreferenceKey, JSON.stringify(qualityPreferences)); } catch {}
+  if (qualitySupported) sendQualityPreferences();
+  else qualityStatus.textContent = peerConnection ? '偏好已保存，当前主机尚未支持远程画质设置。' : '偏好已保存，将在连接后应用。';
+});
+
 document.querySelector('#fullscreen-button').addEventListener('click', async () => {
   if (!document.fullscreenElement) await streamStage.requestFullscreen?.();
   else await document.exitFullscreen?.();
 });
 
 streamStage.addEventListener('pointerdown', (event) => {
-  if (event.target.closest('button')) return;
+  if (qualityDialog.open || event.target.closest('.stage-controls, dialog')) return;
   streamStage.focus({ preventScroll: true });
   if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && event.pointerType === 'mouse') {
     streamStage.requestPointerLock?.();
@@ -84,11 +120,12 @@ streamStage.addEventListener('pointerdown', (event) => {
 });
 
 streamStage.addEventListener('pointerup', (event) => {
-  if (event.target.closest('button')) return;
+  if (qualityDialog.open || event.target.closest('.stage-controls, dialog')) return;
   sendInput('actions', { type: 'pointer', phase: 'up', ...pointerPosition(event), button: event.button });
 });
 
 streamStage.addEventListener('pointermove', (event) => {
+  if (qualityDialog.open || event.target.closest('.stage-controls, dialog')) return;
   if (document.pointerLockElement === streamStage) {
     sendInput('motion', { type: 'pointer-motion', dx: event.movementX, dy: event.movementY });
     return;
@@ -97,6 +134,7 @@ streamStage.addEventListener('pointermove', (event) => {
 });
 
 streamStage.addEventListener('wheel', (event) => {
+  if (qualityDialog.open || event.target.closest('.stage-controls, dialog')) return;
   sendInput('motion', { type: 'wheel', deltaY: event.deltaY });
   event.preventDefault();
 }, { passive: false });
@@ -123,6 +161,67 @@ document.addEventListener('pointerlockchange', () => {
   if (document.pointerLockElement !== streamStage) releaseKeys();
 });
 window.addEventListener('gamepadconnected', startGamepadPolling);
+
+function openViewerDialog(dialog) {
+  if (document.pointerLockElement) document.exitPointerLock();
+  releaseKeys();
+  stopGamepadPolling();
+  dialog.showModal();
+}
+
+function readQualityPreferences() {
+  return Object.fromEntries([...new FormData(qualityForm)].map(([name, value]) => [name, Number(value)]));
+}
+
+function openQualityChannel(connection) {
+  const channel = connection.createDataChannel('reflex-stream-quality');
+  qualityChannel = channel;
+  qualityStatus.textContent = '正在检测主机画质控制…';
+  qualityTimer = setTimeout(() => {
+    if (qualityChannel === channel && !qualitySupported) {
+      qualityStatus.textContent = '当前主机未响应画质控制。请更新 Windows 或 Linux 客户端。';
+    }
+  }, 8000);
+  channel.addEventListener('message', (event) => {
+    if (qualityChannel !== channel) return;
+    let message;
+    try { message = JSON.parse(event.data); } catch { return; }
+    if (message?.type === 'ready' && !qualitySupported) {
+      clearTimeout(qualityTimer);
+      qualitySupported = true;
+      sendQualityPreferences();
+    } else if (message?.type === 'result' && pendingQualityId !== undefined && message.id === pendingQualityId) {
+      finishQualityRequest(message.ok === true ? '上限已应用。' : '主机未能应用设置，请重试。');
+    }
+  });
+  channel.addEventListener('close', () => {
+    if (qualityChannel !== channel) return;
+    qualitySupported = false;
+    finishQualityRequest('画质控制已断开。');
+  });
+}
+
+function sendQualityPreferences() {
+  if (qualityChannel?.readyState !== 'open' || pendingQualityId !== undefined) return;
+  const id = ++qualityRequestId;
+  try {
+    qualityChannel.send(JSON.stringify({ type: 'set', id, ...qualityPreferences }));
+  } catch {
+    finishQualityRequest('无法发送画质设置，请重试。');
+    return;
+  }
+  pendingQualityId = id;
+  qualityApply.disabled = true;
+  qualityStatus.textContent = '正在应用画质上限…';
+  qualityTimer = setTimeout(() => finishQualityRequest('主机没有确认画质设置，请重试。'), 5000);
+}
+
+function finishQualityRequest(status) {
+  clearTimeout(qualityTimer);
+  pendingQualityId = undefined;
+  qualityApply.disabled = false;
+  qualityStatus.textContent = status;
+}
 
 async function initializeAuthentication() {
   try {
@@ -347,6 +446,7 @@ async function beginReceive(message) {
   inputMotion = peerConnection.createDataChannel('reflex-input-motion', { ordered: false, maxRetransmits: 0 });
   inputActions = peerConnection.createDataChannel('reflex-input-actions', { ordered: true });
   inputActions.addEventListener('open', startGamepadPolling);
+  openQualityChannel(connection);
 
   const receivedStream = new MediaStream();
   video.srcObject = receivedStream;
@@ -459,7 +559,7 @@ function releaseKeys() {
 }
 
 function startGamepadPolling() {
-  if (!gamepadFrame && document.hasFocus() && inputActions?.readyState === 'open') {
+  if (!gamepadFrame && !qualityDialog.open && !guideDialog.open && document.hasFocus() && inputActions?.readyState === 'open') {
     gamepadFrame = requestAnimationFrame(pollGamepads);
   }
 }
@@ -594,6 +694,9 @@ function closePeerConnection() {
   stopGamepadPolling();
   const connection = peerConnection;
   peerConnection = undefined;
+  qualityChannel = undefined;
+  qualitySupported = false;
+  finishQualityRequest('可在连接前保存偏好。');
   connection?.close();
   inputMotion = undefined;
   inputActions = undefined;

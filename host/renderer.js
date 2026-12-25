@@ -56,6 +56,7 @@ let mediaStream;
 let peerConnection;
 let videoSender;
 let encoderQueue = Promise.resolve();
+let viewerQuality;
 let activeViewerId;
 let hostIceServers = [];
 const pendingRequests = new Map();
@@ -569,6 +570,10 @@ async function startPublishing(viewerId, iceServers) {
   const connection = new RTCPeerConnection({ iceServers });
   peerConnection = connection;
   connection.addEventListener('datachannel', (event) => {
+    if (event.channel.label === 'reflex-stream-quality') {
+      bindQualityControl(event.channel, connection);
+      return;
+    }
     if (!['reflex-input-motion', 'reflex-input-actions'].includes(event.channel.label)) return;
     event.channel.onmessage = (message) => {
       try { window.reflexHost.injectInput({ ...JSON.parse(message.data), viewerId }); } catch {}
@@ -646,26 +651,71 @@ async function handleSignal(viewerId, payload) {
   }
 }
 
-function applyEncoderSettings() {
+function bindQualityControl(channel, connection) {
+  const send = (message) => {
+    if (peerConnection === connection && channel.readyState === 'open') channel.send(JSON.stringify(message));
+  };
+  channel.addEventListener('open', () => send({ type: 'ready' }), { once: true });
+  if (channel.readyState === 'open') send({ type: 'ready' });
+  let applying = false;
+  channel.addEventListener('message', async (event) => {
+    if (applying || peerConnection !== connection || typeof event.data !== 'string' || event.data.length > 256) return;
+    let request;
+    try { request = JSON.parse(event.data); } catch { return; }
+    if (request?.type !== 'set' || !Number.isSafeInteger(request.id)) return;
+    const { id, height, fps, mbps } = request;
+    if (![0, 480, 720, 1080].includes(height) || ![0, 24, 30, 60].includes(fps) ||
+        ![0, 1, 3, 6, 10, 16, 25].includes(mbps)) {
+      send({ type: 'result', id, ok: false });
+      return;
+    }
+    applying = true;
+    try {
+      const ok = await applyEncoderSettings({ height, fps, mbps });
+      send({ type: 'result', id, ok });
+    } finally {
+      applying = false;
+    }
+  });
+}
+
+function applyEncoderSettings(requestedQuality) {
   const sender = videoSender;
-  if (!sender) return Promise.resolve();
+  if (!sender) return Promise.resolve(false);
   encoderQueue = encoderQueue.then(async () => {
-    if (videoSender !== sender) return;
+    if (videoSender !== sender) return false;
+    const quality = requestedQuality ?? viewerQuality;
     const parameters = sender.getParameters();
     const [encoding] = parameters.encodings;
     if (!encoding) throw new Error('No video encoding was negotiated.');
     sender.track.contentHint = videoPriority.value;
     parameters.degradationPreference = videoPriority.value === 'motion' ? 'maintain-framerate' : 'maintain-resolution';
-    const limit = Number(bitrateLimit.value);
-    if (Number.isFinite(limit) && limit > 0) encoding.maxBitrate = limit * 1_000_000;
+    const limit = Math.min(Number(bitrateLimit.value) || Infinity, quality?.mbps || Infinity);
+    if (Number.isFinite(limit)) encoding.maxBitrate = limit * 1_000_000;
     else delete encoding.maxBitrate;
+    if (quality?.fps) encoding.maxFramerate = quality.fps;
+    else delete encoding.maxFramerate;
+    if (quality?.height) {
+      const settings = sender.track.getSettings();
+      const width = settings.width || hostPreview.videoWidth;
+      const height = settings.height || hostPreview.videoHeight;
+      if (!width || !height) throw new Error('Desktop capture dimensions are unavailable.');
+      encoding.scaleResolutionDownBy = Math.max(1, Math.min(width, height) / quality.height,
+        Math.max(width, height) / Math.round(quality.height * 16 / 9));
+    } else if (viewerQuality?.height) {
+      encoding.scaleResolutionDownBy = 1;
+    }
     await sender.setParameters(parameters);
-    if (videoSender === sender) encoderStatus.hidden = true;
+    if (videoSender !== sender) return false;
+    if (requestedQuality) viewerQuality = requestedQuality;
+    encoderStatus.hidden = true;
+    return true;
   }).catch((error) => {
-    if (videoSender !== sender) return;
+    if (videoSender !== sender) return false;
     encoderStatus.textContent = '当前串流无法应用所选编码设置。';
     encoderStatus.hidden = false;
     window.reflexHost.debugLog(`Unable to apply video encoder settings. ${error.message}`);
+    return false;
   });
   return encoderQueue;
 }
@@ -691,6 +741,7 @@ function closePeerConnection() {
   answerSent = false;
   hostSignalQueue = undefined;
   videoSender = undefined;
+  viewerQuality = undefined;
   encoderQueue = Promise.resolve();
   encoderStatus.hidden = true;
   peerConnection?.close();

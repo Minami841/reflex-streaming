@@ -16,7 +16,7 @@
 
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; min-height: 100vh; background: var(--bg); color: var(--text); }
-button, input { font: inherit; }
+button, input, select { font: inherit; }
 button { color: inherit; }
 svg { display: block; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.6; }
 .app-shell { transition: opacity .2s ease; }
@@ -47,6 +47,8 @@ body.authenticated .auth-overlay { display: none; }
 .nav-item { display: flex; height: 43px; align-items: center; gap: 12px; padding: 0 12px; color: #8c91a0; border: 1px solid transparent; border-radius: 9px; text-decoration: none; font-size: 13px; transition: background .18s ease, color .18s ease; }
 .nav-item svg { width: 17px; height: 17px; }
 .nav-item:hover { color: #d2d4dc; background: #ffffff08; }
+.nav-list button.nav-item { width: 100%; background: transparent; cursor: pointer; }
+.nav-list button.nav-item:hover { background: #ffffff08; }
 .nav-item.active { color: #e8e1ff; border-color: #9c7cff1d; background: linear-gradient(90deg, #9b7afb1b, #9b7afb08); }
 .nav-item.active svg { color: #ae94ff; }
 .sidebar-bottom { margin-top: auto; padding: 15px 10px 2px; }
@@ -84,6 +86,33 @@ h1 { margin: 9px 0 5px; font-size: 28px; font-weight: 600; letter-spacing: -.7px
 .icon-button { display: grid; width: 29px; height: 29px; place-items: center; padding: 0; color: #babdc9; border: 1px solid #ffffff16; border-radius: 6px; background: #090a0d80; cursor: pointer; }
 .icon-button:hover { color: #fff; background: #242430cc; }
 .icon-button svg { width: 14px; height: 14px; }
+.quality-button { width: auto; padding: 0 9px; font-size: 11px; }
+.mobile-guide-button { display: none; }
+.viewer-dialog {
+  width: min(520px, calc(100% - 28px));
+  max-height: calc(100dvh - 28px);
+  padding: 21px;
+  overflow: auto;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 24px 64px #0008;
+}
+.viewer-dialog::backdrop { background: #080910bd; }
+.dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.dialog-header h2 { margin: 0; font-size: 17px; }
+.dialog-header .icon-button { font-size: 18px; }
+.quality-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 10px; }
+.quality-fields label { display: grid; gap: 6px; color: #c9ccd7; font-size: 12px; }
+.quality-fields select { width: 100%; min-height: 36px; padding: 4px 7px; color: var(--text); border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.dialog-note, .quality-status { margin: 12px 0; color: #a2a8b8; font-size: 12px; line-height: 1.6; }
+.quality-apply { min-width: 76px; height: 33px; font-size: 12px; }
+.quality-apply:disabled { opacity: .55; cursor: wait; }
+.guide-steps { margin: 0; font-size: 13px; line-height: 1.65; }
+.guide-steps dt { color: #e2d8ff; font-weight: 600; }
+.guide-steps dd { margin: 3px 0 14px; color: #b1b7c5; }
+.guide-steps dd:last-child { margin-bottom: 0; }
 .stream-empty { position: absolute; z-index: 1; inset: 39px 12px 46px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; transition: opacity .25s ease; }
 .has-video .stream-empty { opacity: 0; pointer-events: none; }
 .empty-visual { position: relative; display: grid; width: 101px; height: 88px; place-items: center; margin-bottom: 11px; }
@@ -155,7 +184,7 @@ kbd { display: inline-grid; min-width: 18px; height: 18px; place-items: center; 
 .device-connect { min-width: 54px; height: 27px; padding: 0 8px; color: #d8ceff; border: 1px solid #a78bfa35; border-radius: 5px; background: #9a7bfa1b; font-size: 8px; cursor: pointer; }
 .device-connect[hidden] { display: none; }
 
-.direct-viewer .sidebar, .direct-viewer .page-heading, .direct-viewer .lower-grid, .direct-viewer .page-footer, .direct-viewer #logout-button { display:none; }
+.direct-viewer .sidebar, .direct-viewer .page-heading, .direct-viewer .lower-grid, .direct-viewer .page-footer, .direct-viewer #logout-button, .direct-viewer .mobile-guide-button { display:none; }
 .direct-viewer .main-content { margin-left:0; }
 .direct-viewer .page-content { max-width:none; }
 .direct-viewer .stream-layout { grid-template-columns:minmax(0,1fr); }
@@ -229,6 +258,7 @@ kbd { display: inline-grid; min-width: 18px; height: 18px; place-items: center; 
 }
 @media (max-width: 600px) {
   .sidebar { display: none; }
+  .mobile-guide-button { display: grid; }
   .main-content { margin-left: 0; }
   .topbar { height: 55px; padding: 0 17px; }
   .transport-badge { padding: 6px 7px; font-size: 9px; }

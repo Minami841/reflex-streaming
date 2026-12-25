@@ -103,6 +103,8 @@ Password storage uses the desktop environment's keyring when available. In WSL, 
 
 ## Stream tuning
 
+Open **串流画质** in the web receiver to set resolution, frame-rate, and video bitrate limits. Select **应用** to apply them during the active stream. The selected limits are constrained by the host settings and available bandwidth. Update both the server and the streaming desktop client for receiver quality controls.
+
 On Windows and Linux hosts, open **串流质量** to choose **帧率优先** (default) or **分辨率优先**. The setting tells WebRTC what to preserve when it needs to reduce video quality. Leave **视频码率上限** on **自动** to let WebRTC select its rate, or set a ceiling between 3 and 25 Mbps. Both settings can be changed during a stream. Changing the capture resolution and frame-rate preset requires reconnecting.
 
 The web and desktop viewers show received video bitrate, resolution, frame rate, and network round-trip time. On Android, tap **统计** in fullscreen to show these values. The path indicator shows **直连** when neither endpoint uses a TURN relay, or **TURN 中继** when either endpoint does. RTT measures network round-trip time.

@@ -48,10 +48,10 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M8 20h8M12 16.5V20"/></svg>
             <span>串流</span>
           </a>
-          <a class="nav-item" href="#guide">
+          <button class="nav-item" type="button" aria-label="使用指南" aria-haspopup="dialog" data-open-guide>
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8.3h.01"/></svg>
             <span>使用指南</span>
-          </a>
+          </button>
         </nav>
 
         <div class="sidebar-bottom">
@@ -64,6 +64,7 @@
         <header class="topbar">
           <div class="breadcrumbs"><span>工作区</span><span class="crumb-divider">/</span><strong>串流</strong></div>
           <div class="topbar-right">
+            <button class="icon-button mobile-guide-button" type="button" aria-label="使用指南" aria-haspopup="dialog" data-open-guide><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8.3h.01"/></svg></button>
             <span class="transport-badge"><span class="transport-dot"></span>WebRTC 接收端</span>
             <span class="account-name" id="account-name"></span>
             <button class="avatar" id="logout-button" title="退出登录" aria-label="退出登录">R</button>
@@ -87,9 +88,32 @@
               <div class="stage-topline">
                 <div class="live-chip"><span></span>实时画面</div>
                 <div class="stage-controls">
+                  <button class="icon-button quality-button" id="quality-button" type="button" aria-haspopup="dialog">串流画质</button>
                   <button class="icon-button" id="fullscreen-button" aria-label="全屏" title="全屏"><svg viewBox="0 0 24 24"><path d="M8 4H4v4M16 4h4v4M20 16v4h-4M4 16v4h4"/></svg></button>
                 </div>
               </div>
+              <dialog class="viewer-dialog" id="quality-dialog" aria-labelledby="quality-heading">
+                <div class="dialog-header">
+                  <h2 id="quality-heading">串流画质</h2>
+                  <form method="dialog"><button class="icon-button" aria-label="关闭画质设置">×</button></form>
+                </div>
+                <form id="quality-form">
+                  <div class="quality-fields">
+                    <label>分辨率上限
+                      <select name="height"><option value="0">主机默认</option><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option></select>
+                    </label>
+                    <label>帧率上限
+                      <select name="fps"><option value="0">主机默认</option><option value="60">60 FPS</option><option value="30">30 FPS</option><option value="24">24 FPS</option></select>
+                    </label>
+                    <label>视频码率上限
+                      <select name="mbps"><option value="0">主机默认</option><option value="1">1 Mbps</option><option value="3">3 Mbps</option><option value="6">6 Mbps</option><option value="10">10 Mbps</option><option value="16">16 Mbps</option><option value="25">25 Mbps</option></select>
+                    </label>
+                  </div>
+                  <p class="dialog-note">串流画质受主机设置和网络状况限制，实际数据见画面下方。</p>
+                  <p class="quality-status" id="quality-status" role="status"></p>
+                  <button class="device-connect quality-apply" id="quality-apply" type="submit">应用</button>
+                </form>
+              </dialog>
               <div class="stream-empty" id="stream-empty">
                 <div class="empty-visual">
                   <div class="empty-orbit orbit-one"></div>
@@ -124,7 +148,7 @@
             </aside>
           </section>
 
-          <section class="lower-grid" id="guide">
+          <section class="lower-grid">
             <article class="info-card network-card">
               <div class="info-card-title"><div><span class="mini-label">CONNECTION</span><h3>连接状态</h3></div><span class="state-tag" id="connection-state">待连接</span></div>
               <div class="network-visual">
@@ -147,6 +171,22 @@
         </div>
       </main>
     </div>
+    <dialog class="viewer-dialog" id="guide" aria-labelledby="guide-heading">
+      <div class="dialog-header">
+        <h2 id="guide-heading">使用指南</h2>
+        <form method="dialog"><button class="icon-button" aria-label="关闭使用指南">×</button></form>
+      </div>
+      <dl class="guide-steps">
+        <dt>连接主机</dt>
+        <dd>在 Windows 或 Linux 客户端登录同一个 Reflex 服务器，再从网页设备列表选择在线主机。同一账号的设备可直接连接。</dd>
+        <dt>控制与全屏</dt>
+        <dd>点击画面控制键鼠，按 Esc 释放鼠标。画面右上角可以切换全屏。</dd>
+        <dt>调整画质</dt>
+        <dd>在画面右上角打开“串流画质”。网络拥堵时，可降低分辨率、帧率或码率上限。</dd>
+        <dt>排查连接</dt>
+        <dd>先确认主机在线。外网设备无法直连时，确认服务器的 TURN 中继可达。画面下方会显示当前连接路径和往返延迟。</dd>
+      </dl>
+    </dialog>
     <script type="module" src="/app.js"></script>
   </body>
 </html>

@@ -19,7 +19,7 @@ Windows、Linux 和 Android 安装包可从 [GitHub Releases](https://github.com
 安装 Debian 或 Ubuntu 包：
 
 ```sh
-sudo apt install ./Reflex-0.1.1-linux-amd64.deb
+sudo apt install ./Reflex-0.1.2-linux-amd64.deb
 ```
 
 启动应用菜单中的 Reflex，或运行 `reflex`。需要使用 X11/XWayland 输入注入时，安装包会安装 `xdotool`。Wayland 桌面采集依赖桌面提供 PipeWire 门户。
@@ -101,6 +101,8 @@ docker compose up -d --build
 IPv4-only VPS 可供有 IPv4 的客户端连接。如果两个 WebRTC 对端有可用的 IPv6 路由，媒体也可以直接走 IPv6。只支持 IPv6 的客户端仍需要可达的 IPv6 服务地址或 IPv4/IPv6 转换服务。
 
 ## 低延迟与手柄
+
+在 Web 串流画面右上角打开 **串流画质**，设置分辨率、帧率和视频码率上限。点 **应用** 后，支持此功能的 Windows/Linux 主机可在当前串流中调整编码。**主机默认** 会沿用主机设置。画面下方显示的是实际接收指标。服务器和负责推流的桌面客户端都需要更新到 0.1.2 或更新版本。左侧 **使用指南** 会打开操作说明，手机浏览器可从顶部打开。
 
 桌面 Host 的 **串流质量** 页面可以设置画质帧率上限、桌面声音以及视频编码策略。
 
