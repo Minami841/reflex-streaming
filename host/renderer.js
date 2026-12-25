@@ -43,6 +43,13 @@ const videoPriority = document.querySelector('#video-priority');
 const bitrateLimit = document.querySelector('#bitrate-limit');
 const encoderStatus = document.querySelector('#encoder-status');
 const audioToggle = document.querySelector('#audio-toggle');
+const serverManagerDialog = document.querySelector('#server-manager-dialog');
+const localServerForm = document.querySelector('#local-server-form');
+const localServerStatus = document.querySelector('#local-server-status');
+const localServerAddresses = document.querySelector('#local-server-addresses');
+const vpsServerForm = document.querySelector('#vps-server-form');
+const vpsServerStatus = document.querySelector('#vps-server-status');
+const vpsDeployOutput = document.querySelector('#vps-deploy-output');
 
 let settings;
 let mediaStream;
@@ -79,11 +86,35 @@ async function initialize() {
   detailDeviceId.textContent = settings.deviceId || '尚未分配';
   platformLabel.textContent = `${platformName} 主机`;
   audioDescription.textContent = `共享 ${platformName} 系统音频`;
-  hostPlatformFooter.textContent = `REFLEX ${platformName.toUpperCase()} HOST · P0`;
-  loginPlatformLabel.textContent = `${platformName.toUpperCase()} DESKTOP HOST`;
+  hostPlatformFooter.textContent = `REFLEX ${platformName.toUpperCase()} CLIENT`;
+  loginPlatformLabel.textContent = `${platformName.toUpperCase()} DESKTOP CLIENT`;
   window.reflexHost.onEvent(handleHostEvent);
   loginForm.addEventListener('submit', handleLogin);
   logoutButton.addEventListener('click', () => window.reflexHost.logout());
+  document.querySelector('#server-manager-open').addEventListener('click', openServerManager);
+  document.querySelector('#server-manager-sidebar-open').addEventListener('click', openServerManager);
+  document.querySelector('#server-manager-close').addEventListener('click', () => serverManagerDialog.close());
+  serverManagerDialog.addEventListener('click', (event) => {
+    if (event.target === serverManagerDialog) serverManagerDialog.close();
+  });
+  for (const tab of document.querySelectorAll('.server-tab')) {
+    tab.addEventListener('click', () => setServerMode(tab.dataset.serverMode));
+  }
+  for (const button of document.querySelectorAll('[data-server-file]')) {
+    button.addEventListener('click', () => selectServerFile(button));
+  }
+  document.querySelector('#local-server-mode').addEventListener('change', updateLocalMode);
+  document.querySelector('#local-server-use').addEventListener('click', () => {
+    const address = localServerAddresses.querySelector('code')?.textContent;
+    if (!address) return;
+    serverUrlInput.value = address;
+    passwordInput.value = '';
+    serverManagerDialog.close();
+    usernameInput.focus();
+  });
+  document.querySelector('#local-server-stop').addEventListener('click', stopLocalServer);
+  localServerForm.addEventListener('submit', startLocalServer);
+  vpsServerForm.addEventListener('submit', deployVpsServer);
   stopButton.addEventListener('click', () => endActiveViewer('串流由主机结束。'));
   qualitySelect.addEventListener('change', () => {
     if (peerConnection) endActiveViewer('画质设置已更改，请重新连接。');
@@ -99,6 +130,138 @@ async function initialize() {
     });
   }
   if (settings.username) setStatus('offline');
+}
+
+function openServerManager() {
+  serverManagerDialog.showModal();
+  void refreshLocalServerStatus();
+}
+
+function setServerMode(mode) {
+  const localMode = mode === 'local';
+  document.querySelector('#local-server-panel').hidden = !localMode;
+  document.querySelector('#vps-server-panel').hidden = localMode;
+  for (const tab of document.querySelectorAll('.server-tab')) {
+    const selected = tab.dataset.serverMode === mode;
+    tab.classList.toggle('active', selected);
+    tab.setAttribute('aria-pressed', String(selected));
+  }
+}
+
+
+async function refreshLocalServerStatus() {
+  const status = await window.reflexHost.getServerStatus().catch(() => null);
+  if (status) renderLocalServerStatus(status);
+  return status;
+}
+
+function updateLocalMode() {
+  document.querySelector('#local-https-fields').hidden = document.querySelector('#local-server-mode').value !== 'https';
+}
+
+function renderLocalServerStatus(status) {
+  for (const [id, value] of Object.entries({
+    'local-server-port': status.port,
+    'local-server-mode': status.https ? 'https' : 'http',
+    'local-server-domain': status.domain,
+    'local-certificate': status.certificate,
+    'local-private-key': status.privateKey,
+    'local-turn-urls': status.turnUrls
+  })) {
+    document.getElementById(id).value = value ?? '';
+  }
+  updateLocalMode();
+  document.querySelector('#local-registration').checked = status.allowRegistration;
+  document.querySelector('#local-account-fields').hidden = status.initialized;
+  for (const input of document.querySelectorAll('#local-account-fields input')) input.required = !status.initialized;
+  document.querySelector('#local-server-fields').disabled = status.running || status.busy;
+  document.querySelector('#local-server-start').disabled = status.running || status.busy;
+  document.querySelector('#local-server-stop').disabled = !status.running;
+  document.querySelector('#local-server-use').hidden = !status.running || document.body.classList.contains('authenticated');
+  localServerStatus.textContent = status.running ? '本机服务器正在运行。' : '本机服务器已停止。';
+  localServerAddresses.replaceChildren(...status.addresses.map((address) => {
+    const item = document.createElement('li');
+    const value = document.createElement('code');
+    value.textContent = address;
+    item.append(value);
+    return item;
+  }));
+}
+
+async function startLocalServer(event) {
+  event.preventDefault();
+  const startButton = document.querySelector('#local-server-start');
+  const fields = document.querySelector('#local-server-fields');
+  const password = document.querySelector('#local-admin-password');
+  const turnSecret = document.querySelector('#local-turn-secret');
+  startButton.disabled = true;
+  fields.disabled = true;
+  localServerStatus.textContent = '正在启动本机服务器…';
+  const result = await window.reflexHost.startLocalServer({
+    port: document.querySelector('#local-server-port').value,
+    username: document.querySelector('#local-admin-username').value,
+    password: password.value,
+    allowRegistration: document.querySelector('#local-registration').checked,
+    https: document.querySelector('#local-server-mode').value === 'https',
+    domain: document.querySelector('#local-server-domain').value,
+    certificate: document.querySelector('#local-certificate').value,
+    privateKey: document.querySelector('#local-private-key').value,
+    turnUrls: document.querySelector('#local-turn-urls').value,
+    turnSecret: turnSecret.value
+  }).catch(() => ({ ok: false, message: '无法启动本机服务器。' }));
+  if (!result.ok) {
+    startButton.disabled = false;
+    fields.disabled = false;
+    localServerStatus.textContent = result.message;
+    return;
+  }
+  password.value = '';
+  turnSecret.value = '';
+  renderLocalServerStatus(result);
+  if (!document.body.classList.contains('authenticated') && result.initialAdmin) {
+    serverUrlInput.value = result.addresses[0];
+    usernameInput.value = result.username;
+    passwordInput.value = result.password;
+    serverManagerDialog.close();
+    passwordInput.focus();
+  } else if (result.initialized) {
+    localServerStatus.textContent = '服务已启动，请使用首次设置的管理员账号登录。';
+  }
+}
+
+async function stopLocalServer() {
+  const button = document.querySelector('#local-server-stop');
+  button.disabled = true;
+  const result = await window.reflexHost.stopLocalServer().catch(() => ({ ok: false }));
+  await refreshLocalServerStatus();
+  if (!result.ok) localServerStatus.textContent = '无法停止本机服务器。';
+}
+
+async function selectServerFile(button) {
+  const result = await window.reflexHost.chooseServerFile(button.dataset.serverFile).catch(() => ({ canceled: true }));
+  if (!result.canceled) document.getElementById(button.dataset.fileField).value = result.path;
+}
+
+async function deployVpsServer(event) {
+  event.preventDefault();
+  const button = document.querySelector('#vps-deploy-button');
+  button.disabled = true;
+  vpsServerStatus.textContent = '正在通过 SSH 连接 VPS…';
+  vpsDeployOutput.textContent = '';
+  const result = await window.reflexHost.deployVps({
+    host: document.querySelector('#vps-host').value,
+    sshUsername: document.querySelector('#vps-ssh-username').value,
+    sshPort: document.querySelector('#vps-ssh-port').value,
+    keyFile: document.querySelector('#vps-key-file').value,
+    reflexDomain: document.querySelector('#vps-reflex-domain').value,
+    turnDomain: document.querySelector('#vps-turn-domain').value,
+    adminUsername: document.querySelector('#vps-admin-username').value,
+    adminPassword: document.querySelector('#vps-admin-password').value,
+    ipv6: document.querySelector('#vps-ipv6').checked
+  }).catch(() => ({ ok: false, message: '无法完成 VPS 部署。' }));
+  document.querySelector('#vps-admin-password').value = '';
+  button.disabled = false;
+  vpsServerStatus.textContent = result.ok ? `部署完成：${result.url}` : result.message || 'VPS 部署失败。';
 }
 
 async function handleLogin(event) {
@@ -180,6 +343,15 @@ async function refreshDeviceList() {
 }
 
 function handleHostEvent(message) {
+  if (message.type === 'host:local-server-stopped') {
+    void refreshLocalServerStatus();
+    return;
+  }
+  if (message.type === 'host:vps-deploy-output') {
+    vpsDeployOutput.textContent = (vpsDeployOutput.textContent + message.message).slice(-12000);
+    vpsDeployOutput.scrollTop = vpsDeployOutput.scrollHeight;
+    return;
+  }
   if (message.type === 'host:online') {
     hostIceServers = message.iceServers || [];
     sidebarAccount.textContent = message.device.owner;

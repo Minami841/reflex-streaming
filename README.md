@@ -1,8 +1,8 @@
-# Reflex P0
+# Reflex
 
 简体中文说明：[README.zh-CN.md](README.zh-CN.md)。
 
-Reflex P0 provides the account-backed web receiver, shared device directory, dual-stack signaling service, and VPS deployment configuration. The browser negotiates receive-only WebRTC audio/video and opens input channels after the selected host accepts the connection.
+Reflex provides account-backed Web and Android receivers, Windows/Linux desktop clients, a dual-stack signaling service, and graphical server setup for local networks or VPS deployment. The browser negotiates receive-only WebRTC audio/video and opens input channels after the selected host accepts the connection.
 
 ## Local Docker test
 
@@ -82,6 +82,10 @@ pnpm start
 
 Closing the Host application disconnects the device. The input helper supports keyboard, pointer buttons, relative pointer movement and wheel input. Standard gamepads in the web and desktop viewers map the left stick to WASD and the face buttons to J/K/U/I. D-pad, shoulder, trigger and menu buttons also map to keyboard keys. Android physical controls use keyboard mappings too. Games that require a native Xbox controller need a separate virtual-controller integration.
 
+The server configuration dialog in the desktop client can start a dual-stack Reflex server. Use LAN HTTP for local access, or select public HTTPS and supply a domain, a trusted PEM certificate chain, and its private key. Open or forward the configured TCP port. Configure an external TURN server and shared secret if peers need a relay. The local server runs while the desktop client is open.
+
+The public VPS tab uses OpenSSH to run the bundled installer on the VPS, where it downloads the deployment files from GitHub Releases. It supports a custom SSH port, a selected private key or an SSH agent, and a verified host key in known_hosts. The VPS needs Docker Compose v2 and a root SSH account or non-interactive sudo. See the VPS deployment section for DNS and firewall setup.
+
 ## Linux Host desktop streaming
 
 The same Electron Host project runs on Linux. Install Node.js 22 or newer, pnpm, and `xdotool` in an X11 desktop session. Electron uses the PipeWire desktop capture path when available. Keyboard, mouse, wheel, and analog-stick input are injected through the X11 session.
@@ -137,7 +141,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Create DNS A records for `REFLEX_DOMAIN` and `TURN_DOMAIN`. For a VPS with routed public IPv6, also create AAAA records and set `REFLEX_DOCKER_IPV6=true`. Set the public host names, a long random `TURN_SECRET`, and a private initial account password in `.env`. Then run:
 
-For an automated install from the latest GitHub release, use the server installer. It requires `curl`, Docker Engine with Compose v2, and OpenSSL. On the first install it writes `/opt/reflex/.env`, generates and prints an administrator password, downloads the deployment files from the selected GitHub release, and starts the services. Re-running it keeps the existing `.env` and Reflex data volume. Set `REFLEX_VERSION=v0.1.0` to install a specific release.
+For an automated install from the latest GitHub release, use the server installer. It requires `curl`, Docker Engine with Compose v2, and OpenSSL. On the first install it writes `/opt/reflex/.env`, generates and prints an administrator password, downloads the deployment files from the selected GitHub release, and starts the services. Re-running it keeps the existing `.env` and Reflex data volume. Set `REFLEX_VERSION=v0.1.1` to install a specific release.
 
 ```sh
 sudo env REFLEX_DOMAIN=reflex.example.com TURN_DOMAIN=turn.example.com REFLEX_DOCKER_IPV6=true bash -c 'curl -fsSL https://raw.githubusercontent.com/Minami841/reflex-streaming/main/scripts/install-server.sh | bash'
@@ -177,7 +181,7 @@ The browser opens `reflex-input-motion` as an unordered, zero-retransmit DataCha
 
 ## Build release packages
 
-Run `pnpm install --frozen-lockfile` inside `host/`, then run `pnpm dist:win` on Windows for an x64 installer or `pnpm dist:linux` on Debian or Ubuntu with `dpkg-deb` available for an amd64 package. Artifacts go to `release/`. When packaged builds are published, they will be listed on [GitHub Releases](https://github.com/Minami841/reflex-streaming/releases). This source repository excludes generated build artifacts. The Linux package declares `xdotool` as a dependency. Windows builds from this workspace are unsigned.
+Run `pnpm install --frozen-lockfile` inside `host/`, then run `pnpm dist:win` on Windows for an x64 installer or `pnpm dist:linux` on Debian or Ubuntu with `dpkg-deb` available for an amd64 package. Artifacts go to `release/`. Published builds are listed on [GitHub Releases](https://github.com/Minami841/reflex-streaming/releases). This source repository excludes generated build artifacts. The Linux package declares `xdotool` as a dependency. Windows builds from this workspace are unsigned.
 
 To build a signed Android APK, set `REFLEX_ANDROID_KEYSTORE`, `REFLEX_ANDROID_STORE_PASSWORD`, `REFLEX_ANDROID_KEY_ALIAS`, and `REFLEX_ANDROID_KEY_PASSWORD` in the build environment. Run `gradlew :app:assembleRelease` from `android/`. Reuse the release key for updates. An APK signed with another key, including the debug key, requires a separate install. The release app uses HTTPS for its server connection. The debug APK supports local HTTP testing.
 

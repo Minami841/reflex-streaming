@@ -2,6 +2,7 @@ import { createReadStream } from 'node:fs';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { createServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
 import { randomUUID, randomBytes, createHash, createHmac, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { extname, normalize, resolve, sep } from 'node:path';
@@ -12,6 +13,8 @@ const scrypt = promisify(scryptCallback);
 const root = fileURLToPath(new URL('.', import.meta.url));
 const publicRoot = resolve(root, 'public');
 const port = Number(process.env.PORT ?? 4173);
+const tlsCertificate = process.env.REFLEX_TLS_CERT;
+const tlsPrivateKey = process.env.REFLEX_TLS_KEY;
 const stateFile = resolve(process.env.STATE_FILE ?? resolve(root, 'data', 'reflex-state.json'));
 const sessionLifetime = 30 * 24 * 60 * 60 * 1000;
 const users = new Map();
@@ -23,10 +26,22 @@ const peers = new Map();
 const joinAttempts = new Map();
 const loginAttempts = new Map();
 let stateWrite = Promise.resolve();
+let ready = false;
 
-await initializeUsers();
+if (Boolean(tlsCertificate) !== Boolean(tlsPrivateKey)) {
+  throw new Error('Set both REFLEX_TLS_CERT and REFLEX_TLS_KEY to enable HTTPS.');
+}
+const tlsOptions = tlsCertificate && {
+  cert: await readFile(tlsCertificate),
+  key: await readFile(tlsPrivateKey)
+};
+const server = tlsOptions ? createHttpsServer(tlsOptions, handleRequest) : createServer(handleRequest);
 
-const server = createServer(async (request, response) => {
+async function handleRequest(request, response) {
+  if (!ready) {
+    replyText(response, 503, 'Reflex is starting');
+    return;
+  }
   const rawPath = request.url.split('?', 1)[0];
   if (rawPath.length > 2048 || !rawPath.startsWith('/') || rawPath.startsWith('//')) {
     replyText(response, 400, 'Invalid request URL');
@@ -120,13 +135,17 @@ const server = createServer(async (request, response) => {
   } catch {
     if (!response.headersSent && !response.destroyed) replyText(response, 404, 'Not found');
   }
-});
+}
 
 const webSockets = new WebSocketServer({
   server,
   path: '/ws',
   maxPayload: 64 * 1024,
   verifyClient: ({ origin, req }, callback) => {
+    if (!ready) {
+      callback(false, 503);
+      return;
+    }
     if (!isAllowedOrigin(origin, req)) {
       callback(false, 403);
       return;
@@ -135,6 +154,7 @@ const webSockets = new WebSocketServer({
     callback(Boolean(username), username ? undefined : 401);
   }
 });
+webSockets.on('error', (error) => console.error('Reflex WebSocket server error:', error.code || error.message));
 
 const heartbeat = setInterval(() => {
   for (const { socket, peer } of peers.values()) {
@@ -175,13 +195,18 @@ webSockets.on('connection', (socket, request) => {
   socket.on('error', () => removePeer(peer));
 });
 
-server.on('error', (error) => {
-  console.error('Reflex server error:', error);
-  process.exitCode = 1;
+await new Promise((resolve, reject) => {
+  server.once('error', reject);
+  server.listen({ port, host: process.env.REFLEX_BIND_HOST || undefined, ipv6Only: false }, resolve);
 });
-server.listen({ port, host: process.env.REFLEX_BIND_HOST || undefined, ipv6Only: false }, () => {
-  console.log(`Reflex is listening on port ${port} with the platform dual-stack default.`);
-});
+try {
+  await initializeUsers();
+  ready = true;
+} catch (error) {
+  server.close();
+  throw error;
+}
+console.log(`Reflex is listening on port ${server.address().port}.`);
 
 async function initializeUsers() {
   await mkdir(resolve(stateFile, '..'), { recursive: true });

@@ -1,7 +1,9 @@
-const { app, BrowserWindow, desktopCapturer, ipcMain, safeStorage, screen } = require('electron');
+const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, safeStorage, screen } = require('electron');
 const { randomUUID } = require('node:crypto');
-const { readFile, writeFile, mkdir, appendFile } = require('node:fs/promises');
-const { execFileSync, spawn } = require('node:child_process');
+const { isIP } = require('node:net');
+const os = require('node:os');
+const { readFile, writeFile, mkdir, appendFile, stat } = require('node:fs/promises');
+const { execFileSync, fork, spawn } = require('node:child_process');
 const path = require('node:path');
 const WebSocket = require('ws');
 const { createInputRouter } = require('./gamepad.cjs');
@@ -11,7 +13,9 @@ app.commandLine.appendSwitch('enable-webrtc-hw-encoding');
 app.commandLine.appendSwitch('enable-webrtc-hw-decoding');
 if (process.platform === 'linux') app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer');
 
-if (app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), 'reflex-desktop-host'));
+if (app.isPackaged && !app.commandLine.hasSwitch('user-data-dir')) {
+  app.setPath('userData', path.join(app.getPath('appData'), 'reflex-desktop-host'));
+}
 const settingsPath = path.join(app.getPath('userData'), 'host-settings.json');
 let window;
 let viewerWindow;
@@ -22,6 +26,12 @@ let activeViewerId;
 let pendingViewerId;
 let inputHelper;
 let reconnectTimer;
+let localServerProcess;
+let localServerStartPromise;
+let localServerExit;
+let localServerRunning = false;
+let vpsDeploymentProcess;
+let localServerConfiguration = { port: 4173, allowRegistration: false, https: false };
 let userRequestedLogout = false;
 let settings = { deviceId: randomUUID(), serverUrl: 'http://127.0.0.1:4173', deviceName: 'Gaming PC', username: '', keepConsoleVisible: false };
 
@@ -37,6 +47,8 @@ app.on('before-quit', () => {
   clearTimeout(reconnectTimer);
   closeInputHelper();
   socket?.close();
+  localServerProcess?.kill();
+  vpsDeploymentProcess?.kill();
 });
 
 function installIpcHandlers() {
@@ -46,6 +58,11 @@ function installIpcHandlers() {
     password: readSavedPassword(), platform: getHostPlatform()
   }));
   ipcMain.handle('host:get-devices', getDevices);
+  ipcMain.handle('host:get-server-status', getServerStatus);
+  ipcMain.handle('host:start-local-server', (_event, configuration) => startLocalServer(configuration));
+  ipcMain.handle('host:stop-local-server', stopLocalServer);
+  ipcMain.handle('host:deploy-vps', (_event, configuration) => deployToVps(configuration));
+  ipcMain.handle('host:choose-server-file', (_event, kind) => chooseServerFile(kind));
   ipcMain.handle('host:open-viewer', (_event, deviceId) => openViewer(deviceId));
   ipcMain.handle('host:get-display-source', async () => {
     if (!activeViewerId) throw new Error('Approve a viewer before capturing the desktop.');
@@ -98,6 +115,239 @@ function installIpcHandlers() {
     if (!activeViewerId || input?.viewerId !== activeViewerId || !inputHelper || inputHelper.exitCode !== null) return;
     if (JSON.stringify(input).length <= 1024) inputHelper.routeInput(input);
   });
+}
+
+const localStateFile = () => path.join(app.getPath('userData'), 'reflex-server', 'reflex-state.json');
+
+async function getServerStatus() {
+  const initialized = await stat(localStateFile()).then(() => true, (error) => {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  });
+  return {
+    running: localServerRunning,
+    busy: Boolean(localServerStartPromise || (localServerProcess && !localServerRunning)),
+    initialized,
+    ...localServerConfiguration,
+    addresses: localServerRunning ? getLocalServerAddresses(localServerConfiguration) : []
+  };
+}
+
+async function startLocalServer(configuration) {
+  if (localServerStartPromise || localServerProcess) return { ok: false, message: '请先停止当前本机服务器。' };
+  localServerStartPromise = launchLocalServer(configuration);
+  try {
+    return await localServerStartPromise;
+  } finally {
+    localServerStartPromise = undefined;
+  }
+}
+
+async function launchLocalServer(configuration) {
+  const port = Number(configuration?.port);
+  const username = String(configuration?.username ?? '').trim();
+  const password = String(configuration?.password ?? '');
+  const allowRegistration = configuration?.allowRegistration === true;
+  const https = configuration?.https === true;
+  const domain = https ? String(configuration.domain ?? '').trim().toLowerCase() : '';
+  const certificate = https ? String(configuration.certificate ?? '').trim() : '';
+  const privateKey = https ? String(configuration.privateKey ?? '').trim() : '';
+  const turnUrls = https ? String(configuration.turnUrls ?? '').trim() : '';
+  const turnSecret = https ? String(configuration.turnSecret ?? '') : '';
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, message: '端口需要在 1 到 65535 之间。' };
+  if (https && (!isDnsName(domain) || !certificate || !privateKey)) {
+    return { ok: false, message: '公网 HTTPS 需要填写域名，并选择 PEM 证书链和私钥。' };
+  }
+  if (turnUrls || turnSecret) {
+    if (!turnUrls || !turnSecret || turnUrls.split(',').some((url) => !/^turns?:[^\s]+$/i.test(url.trim()))) {
+      return { ok: false, message: '请同时填写 TURN 地址与共享密钥。多个地址用逗号分隔。' };
+    }
+  }
+  const { initialized } = await getServerStatus();
+  if (!initialized && (!/^[a-zA-Z0-9_.-]{3,32}$/.test(username) || password.length < 12 || password.length > 128)) {
+    return { ok: false, message: '首次启动需要 3 到 32 位的管理员账号及 12 到 128 位的密码。' };
+  }
+
+  const runtime = app.isPackaged ? path.join(process.resourcesPath, 'server-runtime') : path.join(__dirname, '..');
+  const worker = path.join(app.isPackaged ? runtime : __dirname, 'server-worker.cjs');
+  let startupError = '';
+  const child = fork(worker, [], {
+    cwd: runtime,
+    execArgv: [],
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: '1',
+      PORT: String(port),
+      STATE_FILE: localStateFile(),
+      REFLEX_BIND_HOST: '',
+      REFLEX_ADMIN_USERNAME: initialized ? '' : username,
+      REFLEX_ADMIN_PASSWORD: initialized ? '' : password,
+      REFLEX_ALLOW_REGISTRATION: String(allowRegistration),
+      REFLEX_TLS_CERT: certificate,
+      REFLEX_TLS_KEY: privateKey,
+      TURN_URL: turnUrls,
+      TURN_SECRET: turnSecret
+    },
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    windowsHide: true
+  });
+  localServerProcess = child;
+
+  const exited = new Promise((resolve) => child.once('close', resolve));
+  localServerExit = exited;
+  exited.then((code) => {
+    if (localServerProcess !== child) return;
+    localServerProcess = undefined;
+    localServerRunning = false;
+    localServerExit = undefined;
+    sendToWindow({ type: 'host:local-server-stopped', code });
+  });
+  const ready = await new Promise((resolve) => {
+    const finish = (result) => {
+      clearTimeout(timeout);
+      resolve(result);
+    };
+    const timeout = setTimeout(() => finish(false), 10000);
+    child.once('message', (message) => {
+      startupError = message?.startupError;
+      finish(message?.ready === true);
+    });
+    exited.then(() => finish(false));
+    child.once('error', () => finish(false));
+  });
+
+  if (!ready || localServerProcess !== child) {
+    if (localServerProcess === child) child.kill();
+    if (startupError === 'EADDRINUSE') return { ok: false, message: '端口已被占用，请更换监听端口。' };
+    if (startupError === 'EACCES') return { ok: false, message: '无权访问端口或证书文件，请检查权限。' };
+    return { ok: false, message: '本机服务器启动失败，请检查端口、账号数据和证书文件。' };
+  }
+
+  localServerRunning = true;
+  localServerConfiguration = { port, allowRegistration, https, domain, certificate, privateKey, turnUrls };
+  settings.localServer = localServerConfiguration;
+  await saveSettings().catch(() => {});
+  return {
+    ok: true,
+    ...await getServerStatus(),
+    initialAdmin: !initialized,
+    username: !initialized ? username : undefined,
+    password: !initialized ? password : undefined,
+    busy: false
+  };
+}
+
+async function stopLocalServer() {
+  if (!localServerProcess) return { ok: true };
+  if (!localServerRunning || !localServerProcess.kill()) return { ok: false };
+  localServerRunning = false;
+  await localServerExit;
+  return { ok: true };
+}
+
+function isDnsName(domain) {
+  return domain.length <= 253 && domain.includes('.') && domain.split('.').every((label) =>
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)
+  );
+}
+
+function getLocalServerAddresses({ port, https, domain }) {
+  if (https) return ['https://' + domain + (port === 443 ? '' : ':' + port)];
+  const addresses = new Set(['http://127.0.0.1:' + port, 'http://[::1]:' + port]);
+  for (const interfaces of Object.values(os.networkInterfaces())) {
+    for (const network of interfaces ?? []) {
+      if (network.internal || /^(169\.254\.|fe80:)/i.test(network.address)) continue;
+      const host = network.family === 'IPv6' ? '[' + network.address + ']' : network.address;
+      addresses.add('http://' + host + ':' + port);
+    }
+  }
+  return [...addresses];
+}
+
+async function chooseServerFile(kind) {
+  const titles = { ssh: '选择 SSH 私钥', certificate: '选择 PEM 证书链', privateKey: '选择 PEM 私钥' };
+  if (!Object.hasOwn(titles, kind)) return { canceled: true };
+  const result = await dialog.showOpenDialog(window, { title: titles[kind], properties: ['openFile'] });
+  return result.canceled ? { canceled: true } : { canceled: false, path: result.filePaths[0] };
+}
+
+function quotePosix(value) {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+async function deployToVps(configuration) {
+  if (vpsDeploymentProcess) return { ok: false, message: '已有一个 VPS 部署正在进行。' };
+  const host = typeof configuration?.host === 'string' ? configuration.host.trim().replace(/^\[|\]$/g, '') : '';
+  const username = typeof configuration?.sshUsername === 'string' ? configuration.sshUsername.trim() : '';
+  const sshPort = Number(configuration?.sshPort);
+  const keyFile = typeof configuration?.keyFile === 'string' ? configuration.keyFile.trim() : '';
+  const reflexDomain = typeof configuration?.reflexDomain === 'string' ? configuration.reflexDomain.trim().toLowerCase() : '';
+  const turnDomain = typeof configuration?.turnDomain === 'string' ? configuration.turnDomain.trim().toLowerCase() : '';
+  const adminUsername = typeof configuration?.adminUsername === 'string' ? configuration.adminUsername.trim() : 'reflex-admin';
+  const adminPassword = typeof configuration?.adminPassword === 'string' ? configuration.adminPassword : '';
+  const ipv6 = configuration?.ipv6 === true;
+  const validHost = isIP(host) !== 0 || isDnsName(host);
+
+  if (!validHost) return { ok: false, message: '请输入有效的 VPS IPv4、IPv6 或域名。' };
+  if (!/^[a-zA-Z0-9._-]{1,32}$/.test(username)) return { ok: false, message: '请输入有效的 SSH 账号。' };
+  if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) return { ok: false, message: '请输入有效的 SSH 端口。' };
+  if (!isDnsName(reflexDomain) || !isDnsName(turnDomain)) return { ok: false, message: 'Reflex 和 TURN 都需要有效的公网域名。' };
+  if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(adminUsername)) return { ok: false, message: '管理员账号需要在 3 到 32 位之间。' };
+  if (adminPassword && !/^[A-Za-z0-9_-]{12,128}$/.test(adminPassword)) return { ok: false, message: '管理员密码需为 12 到 128 位字母、数字、下划线或连字符。' };
+  try {
+    if (keyFile && !(await stat(keyFile)).isFile()) return { ok: false, message: 'SSH 私钥路径不是一个文件。' };
+  } catch {
+    return { ok: false, message: '找不到所选 SSH 私钥文件。' };
+  }
+  if (vpsDeploymentProcess) return { ok: false, message: '已有一个 VPS 部署正在进行。' };
+
+  const installerPath = path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, '..', 'scripts'), 'install-server.sh');
+  const installer = await readFile(installerPath, 'utf8').catch(() => '');
+  if (!installer) return { ok: false, message: '找不到 VPS 安装脚本，请检查 Reflex 安装文件。' };
+  if (vpsDeploymentProcess) return { ok: false, message: '已有一个 VPS 部署正在进行。' };
+
+  const privileged = username === 'root' ? 'env' : 'sudo -n env';
+  const environment = [
+    'REFLEX_DOMAIN=' + reflexDomain,
+    'TURN_DOMAIN=' + turnDomain,
+    'REFLEX_ADMIN_USERNAME=' + adminUsername,
+    'REFLEX_DOCKER_IPV6=' + (ipv6 ? 'true' : 'false'),
+    'REFLEX_UPDATE_CONFIG=true',
+    'REFLEX_VERSION=latest',
+    ...(adminPassword ? ['REFLEX_ADMIN_PASSWORD=' + adminPassword] : [])
+  ];
+  const remoteSetup = [
+    'set -eu',
+    privileged + ' ' + environment.map(quotePosix).join(' ') + " bash -s <<'REFLEX_INSTALLER'",
+    installer.replace(/\r\n/g, '\n'),
+    'REFLEX_INSTALLER'
+  ].join('\n') + '\n';
+  const target = `${username}@${host}`;
+  const child = spawn('ssh', [
+    '-T', '-p', String(sshPort), ...(keyFile ? ['-o', 'IdentitiesOnly=yes', '-i', keyFile] : []),
+    '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ForwardAgent=no',
+    '-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=15', '--', target, 'bash -s'
+  ], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  vpsDeploymentProcess = child;
+  try {
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (message) => sendToWindow({ type: 'host:vps-deploy-output', stream: 'stdout', message: message.slice(-4000) }));
+    child.stderr.on('data', (message) => sendToWindow({ type: 'host:vps-deploy-output', stream: 'stderr', message: message.slice(-4000) }));
+    const exitCode = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+      child.stdin.on('error', () => {});
+      child.stdin.end(remoteSetup);
+    });
+    return exitCode === 0
+      ? { ok: true, url: `https://${reflexDomain}` }
+      : { ok: false, message: exitCode === null ? 'SSH 部署进程被中断。' : `VPS 部署失败，SSH 返回代码 ${exitCode}。` };
+  } catch (error) {
+    return { ok: false, message: error.code === 'ENOENT' ? '找不到系统 SSH 客户端。请安装并配置 OpenSSH。' : '无法启动 SSH 部署，请检查系统 SSH 客户端。' };
+  } finally {
+    if (vpsDeploymentProcess === child) vpsDeploymentProcess = undefined;
+  }
 }
 
 async function login(credentials) {
@@ -471,12 +721,12 @@ function sendToWindow(message) {
 function createWindow() {
   window = new BrowserWindow({
     width: 1050,
-    height: 720,
+    height: 820,
     minWidth: 880,
     minHeight: 600,
     show: false,
     backgroundColor: '#0b0d12',
-    title: 'Reflex Host',
+    title: 'Reflex',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -496,6 +746,7 @@ async function loadSettings() {
   try {
     const savedSettings = JSON.parse(await readFile(settingsPath, 'utf8'));
     settings = { ...settings, ...savedSettings, deviceId: /^[A-Za-z0-9_-]{8,80}$/.test(savedSettings.deviceId) ? savedSettings.deviceId : randomUUID() };
+    if (savedSettings.localServer) localServerConfiguration = { ...localServerConfiguration, ...savedSettings.localServer };
   } catch (error) {
     if (error.code !== 'ENOENT') sendToWindow({ type: 'host:error', message: 'Saved host settings could not be read.' });
   }

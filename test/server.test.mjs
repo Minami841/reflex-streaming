@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { fork, spawn } from 'node:child_process';
 import { rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { readFile } from 'node:fs/promises';
@@ -116,6 +116,32 @@ test('serves the local app over IPv6 loopback', async () => {
   const port = new URL(baseUrl).port;
   const response = await fetch(`http://[::1]:${port}/healthz`);
   assert.equal(response.status, 200);
+});
+
+test('embedded server reports a port collision without creating account data', async (context) => {
+  const isolatedState = join(tmpdir(), `reflex-collision-${randomUUID()}.json`);
+  const worker = fork(fileURLToPath(new URL('../host/server-worker.cjs', import.meta.url)), [], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    execArgv: [],
+    env: {
+      ...process.env,
+      PORT: new URL(baseUrl).port,
+      REFLEX_BIND_HOST: '',
+      STATE_FILE: isolatedState,
+      REFLEX_ADMIN_USERNAME: 'collision-admin',
+      REFLEX_ADMIN_PASSWORD: 'temporary-collision-password'
+    },
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc']
+  });
+  context.after(async () => {
+    const closed = once(worker, 'close');
+    worker.kill();
+    await closed;
+    await rm(isolatedState, { force: true });
+  });
+  const [message] = await once(worker, 'message', { signal: AbortSignal.timeout(5000) });
+  assert.equal(message.startupError, 'EADDRINUSE');
+  await assert.rejects(readFile(isolatedState), { code: 'ENOENT' });
 });
 
 test('keeps the web client receive-only and lists an empty device directory', async () => {

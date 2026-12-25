@@ -1,6 +1,6 @@
 {
   "name": "reflex-desktop-host",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Reflex remote desktop streaming for Windows and Linux",
   "author": "Reflex",
@@ -26,7 +26,14 @@
     "directories": { "output": "../release" },
     "artifactName": "Reflex-${version}-${os}-${arch}.${ext}",
     "files": ["*.cjs", "index.html", "renderer.js", "renderer.css", "fonts/**"],
-    "extraResources": [{ "from": "input-helper.ps1" }],
+    "extraResources": [
+      { "from": "input-helper.ps1" },
+      { "from": "server-worker.cjs", "to": "server-runtime/server-worker.cjs" },
+      { "from": "../scripts/install-server.sh", "to": "install-server.sh" },
+      { "from": "../server.mjs", "to": "server-runtime/server.mjs" },
+      { "from": "../public", "to": "server-runtime/public" },
+      { "from": "node_modules/ws", "to": "server-runtime/node_modules/ws" }
+    ],
     "npmRebuild": false,
     "win": { "target": ["nsis"], "signAndEditExecutable": false },
     "nsis": { "oneClick": false, "perMachine": false },

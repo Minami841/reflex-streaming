@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self' http: https: ws: wss:; media-src 'self' blob:;" />
-    <title>Reflex Host</title>
+    <title>Reflex</title>
     <link rel="stylesheet" href="renderer.css" />
   </head>
   <body>
@@ -12,11 +12,12 @@
       <form class="login-card" id="login-form">
         <a class="brand login-brand" href="#" aria-label="Reflex Host">
           <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M17.6 3.5 7 17.1h7.2l-.6 11.4L25 14.9h-7.3l-.1-11.4Z"/></svg></span>
-          <span class="brand-name">reflex<span>.</span><small>HOST</small></span>
+          <span class="brand-name">reflex<span>.</span><small>CLIENT</small></span>
         </a>
-        <div class="eyebrow" id="login-platform-label">WINDOWS DESKTOP HOST</div>
+        <div class="eyebrow" id="login-platform-label">WINDOWS DESKTOP CLIENT</div>
         <h1 id="login-title">连接到 Reflex</h1>
         <p class="login-intro">登录后可共享本机桌面，也可连接其他在线设备。</p>
+        <button class="server-open-button" id="server-manager-open" type="button">配置服务器</button>
         <label for="server-url">服务器地址</label>
         <input id="server-url" name="server-url" type="url" autocomplete="url" value="http://127.0.0.1:4173" required />
         <label for="device-name">设备名称</label>
@@ -37,10 +38,11 @@
       <aside class="sidebar">
         <a class="brand" href="#" aria-label="Reflex Host">
           <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M17.6 3.5 7 17.1h7.2l-.6 11.4L25 14.9h-7.3l-.1-11.4Z"/></svg></span>
-          <span class="brand-name">reflex<span>.</span><small>HOST</small></span>
+          <span class="brand-name">reflex<span>.</span><small>CLIENT</small></span>
         </a>
         <div class="nav-caption">主机</div>
         <div class="nav-item active"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M8 20h8M12 16.5V20"/></svg><span>串流状态</span></div>
+        <button class="sidebar-server-button" id="server-manager-sidebar-open" type="button"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="6" rx="1.5"/><rect x="4" y="14" width="16" height="6" rx="1.5"/><path d="M7.5 7h.01M7.5 17h.01M11 7h5M11 17h5"/></svg><span>服务器配置</span></button>
         <section class="sidebar-devices" aria-labelledby="sidebar-devices-title">
           <h2 id="sidebar-devices-title">设备列表</h2>
           <p id="sidebar-devices-state" role="status">正在加载设备…</p>
@@ -100,6 +102,65 @@
         </div>
       </main>
     </div>
+    <dialog class="server-manager-dialog" id="server-manager-dialog" aria-labelledby="server-manager-title">
+      <header class="server-manager-header">
+        <h1 id="server-manager-title">服务器配置</h1>
+        <button class="server-close-button" id="server-manager-close" type="button" aria-label="关闭服务器配置">×</button>
+      </header>
+      <nav class="server-manager-tabs" aria-label="服务器部署方式">
+        <button type="button" class="server-tab active" data-server-mode="local" aria-pressed="true">本机服务器</button>
+        <button type="button" class="server-tab" data-server-mode="vps" aria-pressed="false">公网 VPS</button>
+      </nav>
+      <section class="server-manager-section" id="local-server-panel" aria-label="本机服务器">
+        <p class="server-help">关闭 Reflex 会停止本机服务器。</p>
+        <form id="local-server-form">
+          <fieldset class="server-fieldset" id="local-server-fields">
+          <div class="server-form-grid">
+            <label>监听端口<input id="local-server-port" type="number" min="1" max="65535" value="4173" required /></label>
+            <label>访问方式<select id="local-server-mode"><option value="http">局域网 HTTP</option><option value="https">公网 HTTPS</option></select></label>
+          </div>
+          <div class="server-form-grid server-fields" id="local-account-fields">
+            <label>管理员账号<input id="local-admin-username" type="text" value="reflex-admin" autocomplete="username" required /></label>
+            <label>管理员密码<input id="local-admin-password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required /></label>
+          </div>
+          <div class="server-form-grid server-fields" id="local-https-fields" hidden>
+            <label class="server-span-two">公网域名<input id="local-server-domain" type="text" placeholder="reflex.example.com" /></label>
+            <div class="server-key-control"><label for="local-certificate">PEM 证书链</label><div><input id="local-certificate" type="text" readonly /><button data-server-file="certificate" data-file-field="local-certificate" class="server-secondary-button" type="button">选择</button></div></div>
+            <div class="server-key-control"><label for="local-private-key">PEM 私钥</label><div><input id="local-private-key" type="text" readonly /><button data-server-file="privateKey" data-file-field="local-private-key" class="server-secondary-button" type="button">选择</button></div></div>
+            <label>TURN 地址（可选）<input id="local-turn-urls" type="text" placeholder="turn:turn.example.com:3478" /></label>
+            <label>TURN 共享密钥<input id="local-turn-secret" type="password" autocomplete="off" /></label>
+            <p class="server-help server-span-two">域名需解析到本机的公网地址。放行所选 TCP 端口，经过路由器时配置端口转发。外网设备无法直连时，需要可达的 TURN 服务。</p>
+          </div>
+          <label class="server-check-label"><input id="local-registration" type="checkbox" /><span>允许注册账号</span></label>
+          </fieldset>
+          <div class="server-button-row"><button id="local-server-start" class="server-primary-button" type="submit">启动本机服务器</button><button id="local-server-stop" class="server-secondary-button" type="button">停止服务器</button></div>
+        </form>
+        <p class="server-status-message" id="local-server-status" role="status"></p>
+        <ul class="server-address-list" id="local-server-addresses"></ul>
+        <button class="server-secondary-button" id="local-server-use" type="button" hidden>填入连接地址</button>
+      </section>
+      <section class="server-manager-section" id="vps-server-panel" aria-labelledby="vps-server-heading" hidden>
+        <h2 id="vps-server-heading">通过 SSH 部署公网服务器</h2>
+        <p class="server-help">VPS 需要公网 IP、已配置的域名、Docker Compose v2 和可通过密钥登录的 SSH。Web 与 TURN 域名的 DNS 需要指向 VPS。</p>
+        <form id="vps-server-form">
+          <div class="server-form-grid">
+            <label>VPS 地址<input id="vps-host" type="text" placeholder="203.0.113.10 或 vps.example.com" required /></label>
+            <label>SSH 账号<input id="vps-ssh-username" type="text" value="root" autocomplete="username" required /></label>
+            <label>SSH 端口<input id="vps-ssh-port" type="number" min="1" max="65535" value="22" required /></label>
+            <div class="server-key-control"><label for="vps-key-file">SSH 私钥</label><div><input id="vps-key-file" type="text" placeholder="默认密钥或 ssh-agent" readonly /><button data-server-file="ssh" data-file-field="vps-key-file" class="server-secondary-button" type="button">选择</button></div></div>
+            <label>Reflex 域名<input id="vps-reflex-domain" type="text" placeholder="reflex.example.com" required /></label>
+            <label>TURN 域名<input id="vps-turn-domain" type="text" placeholder="turn.example.com" required /></label>
+            <label>初始管理员账号<input id="vps-admin-username" type="text" value="reflex-admin" required /></label>
+            <label>初始管理员密码<input id="vps-admin-password" type="password" minlength="12" maxlength="128" autocomplete="new-password" placeholder="首次部署留空时自动生成" /></label>
+          </div>
+          <label class="server-check-label"><input id="vps-ipv6" type="checkbox" /><span>VPS 和 Docker 已启用公网 IPv6</span></label>
+          <p class="server-help">SSH 首次连接前，请先在终端验证并加入 VPS 的 SSH 主机指纹。使用 root 登录，或配置好免交互 sudo。</p>
+          <button id="vps-deploy-button" class="server-primary-button" type="submit">部署或更新 VPS 服务器</button>
+        </form>
+        <p class="server-status-message" id="vps-server-status" role="status"></p>
+        <pre class="server-deploy-output" id="vps-deploy-output" aria-live="polite"></pre>
+      </section>
+    </dialog>
     <script src="renderer.js"></script>
   </body>
 </html>

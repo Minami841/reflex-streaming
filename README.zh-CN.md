@@ -6,7 +6,7 @@ Reflex 是一个低延迟远程桌面串流项目。Windows 和 Linux 主机都�
 
 ## 下载
 
-后续发布的 Windows、Linux 和 Android 安装包会放在 [GitHub Releases](https://github.com/Minami841/reflex-streaming/releases)。当前源码仓库不包含构建产物，发行包的 SHA-256 校验值会随版本一同发布。
+Windows、Linux 和 Android 安装包可从 [GitHub Releases](https://github.com/Minami841/reflex-streaming/releases) 下载。源码仓库不包含构建产物，发行包的 SHA-256 校验值随版本一同发布。
 
 ## 快速启动
 
@@ -19,7 +19,7 @@ Reflex 是一个低延迟远程桌面串流项目。Windows 和 Linux 主机都�
 安装 Debian 或 Ubuntu 包：
 
 ```sh
-sudo apt install ./Reflex-0.1.0-linux-amd64.deb
+sudo apt install ./Reflex-0.1.1-linux-amd64.deb
 ```
 
 启动应用菜单中的 Reflex，或运行 `reflex`。需要使用 X11/XWayland 输入注入时，安装包会安装 `xdotool`。Wayland 桌面采集依赖桌面提供 PipeWire 门户。
@@ -38,6 +38,14 @@ sudo apt install ./Reflex-0.1.0-linux-amd64.deb
 ### Windows 和 Linux 双向串流
 
 先在两台电脑分别打开并登录 Reflex。两边都在设备目录登记后，点击左侧对端设备旁的 **连接**。新开出的远程窗口负责观看和控制，本机 Host 继续在线，仍能接收来自 Android、网页或其他电脑的连接。
+
+### 桌面端配置服务器
+
+Windows 和 Linux 客户端的登录页和侧栏都可以打开 **服务器配置**。在 **本机服务器** 页面选择 **局域网 HTTP**，设置端口，首次启动时创建管理员账号。其他桌面客户端可以使用界面列出的 IPv4 或 IPv6 地址连接。Android 正式版需要 HTTPS，局域网 HTTP 测试可以使用 Debug APK。
+
+要从公网访问这台电脑，在同一页面选择 **公网 HTTPS**，填写可解析到本机的域名，选择受客户端信任的 PEM 证书链和私钥。放行所选 TCP 端口，经过路由器时配置端口转发。非 443 端口会显示在访问地址中。跨网设备无法直连时，可填写外部 coturn 的 TURN 地址与共享密钥。本机服务随 Reflex 桌面程序启动和停止，账号数据保存在本机。启用了 TURN 时，每次启动需重新填写共享密钥。
+
+选择 **公网 VPS**，填写 VPS 地址、SSH 端口与账号、Web 和 TURN 域名。可选择 SSH 私钥，也可使用 OpenSSH 的默认密钥或 ssh-agent。首次连接需要通过可信渠道核对 SSH 主机指纹，再将其加入本机的 known_hosts。VPS 需要 Docker Compose v2，SSH 账号需为 root 或能免交互使用 sudo。安装脚本从 GitHub Release 拉取部署文件，启动 Caddy、coturn 和 Reflex。首次部署留空时会生成初始密码并显示在输出中。再次部署会保留现有账号、密钥和数据卷，更新界面中的域名和 IPv6 设置。
 
 ## 本地测试服务
 
@@ -67,7 +75,7 @@ pnpm start
 
 先为 `REFLEX_DOMAIN` 和 `TURN_DOMAIN` 配置 DNS A 记录。具备公网路由 IPv6 时，再添加 AAAA 记录并设置 `REFLEX_DOCKER_IPV6=true`。复制根目录的 `.env.example` 为 `.env`，配置域名、长随机 `TURN_SECRET`、初始管理员账号和安全密码。
 
-也可以运行服务端安装脚本。它需要 `curl`、已运行的 Docker Engine 和 Compose v2，以及 OpenSSL。首次安装会在 `/opt/reflex/.env` 写入配置、生成并显示管理员密码，从 GitHub 最新 Release 下载部署文件并启动服务。再次运行会保留现有 `.env` 和 Reflex 数据卷。设置 `REFLEX_VERSION=v0.1.0` 可以固定安装版本。
+也可以运行服务端安装脚本。它需要 `curl`、已运行的 Docker Engine 和 Compose v2，以及 OpenSSL。首次安装会在 `/opt/reflex/.env` 写入配置、生成并显示管理员密码，从 GitHub 最新 Release 下载部署文件并启动服务。再次运行会保留现有 `.env` 和 Reflex 数据卷。设置 `REFLEX_VERSION=v0.1.1` 可以固定安装版本。
 
 ```sh
 sudo env REFLEX_DOMAIN=reflex.example.com TURN_DOMAIN=turn.example.com REFLEX_DOCKER_IPV6=true bash -c 'curl -fsSL https://raw.githubusercontent.com/Minami841/reflex-streaming/main/scripts/install-server.sh | bash'
@@ -156,7 +164,7 @@ pnpm test
 ## 文件校验
 
 ```powershell
-Get-FileHash .\release\Reflex-0.1.0-win-x64.exe -Algorithm SHA256
+Get-FileHash .\release\Reflex-0.1.1-win-x64.exe -Algorithm SHA256
 ```
 
 Windows 安装程序未进行代码签名。Android Release 包只连接 HTTPS 服务，本地 HTTP 测试请使用 Debug 包。

@@ -61,6 +61,7 @@ download_file() {
     mv -f -- "$temporary_file" "$destination"
 }
 
+download_file .dockerignore
 download_file Caddyfile
 download_file Dockerfile
 download_file docker-compose.yml
@@ -73,39 +74,55 @@ download_file public/styles.css
 download_file scripts/start-turn.sh
 
 generated_admin_password=false
+update_configuration="${REFLEX_UPDATE_CONFIG:-false}"
+[[ "$update_configuration" == true || "$update_configuration" == false ]] || fail "REFLEX_UPDATE_CONFIG must be true or false"
 if [[ ! -f "$install_dir/.env" ]]; then
-    reflex_domain="${REFLEX_DOMAIN:-}"
-    turn_domain="${TURN_DOMAIN:-}"
+    existing_value() {
+        [[ -f "$install_dir/.env" ]] || return 0
+        sed -n "s/^$1=//p" "$install_dir/.env" | head -n 1 || true
+    }
+
+    reflex_domain="${REFLEX_DOMAIN:-$(existing_value REFLEX_DOMAIN)}"
+    turn_domain="${TURN_DOMAIN:-$(existing_value TURN_DOMAIN)}"
     [[ -n "$reflex_domain" ]] || fail "set REFLEX_DOMAIN before the first install"
     [[ -n "$turn_domain" ]] || fail "set TURN_DOMAIN before the first install"
     [[ "$reflex_domain" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]$ ]] || fail "REFLEX_DOMAIN must be a DNS host name"
     [[ "$turn_domain" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]$ ]] || fail "TURN_DOMAIN must be a DNS host name"
 
     command -v openssl >/dev/null 2>&1 || fail "OpenSSL is required to generate server secrets"
-    admin_username="${REFLEX_ADMIN_USERNAME:-reflex-admin}"
-    [[ "$admin_username" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || fail "REFLEX_ADMIN_USERNAME may use letters, digits, dots, underscores, and hyphens"
+    admin_username="${REFLEX_ADMIN_USERNAME:-$(existing_value REFLEX_ADMIN_USERNAME)}"
+    admin_username="${admin_username:-reflex-admin}"
+    [[ "$admin_username" =~ ^[A-Za-z0-9._-]{3,32}$ ]] || fail "REFLEX_ADMIN_USERNAME must use 3 to 32 letters, digits, dots, underscores, or hyphens"
 
-    admin_password="${REFLEX_ADMIN_PASSWORD:-}"
+    admin_password="${REFLEX_ADMIN_PASSWORD:-$(existing_value REFLEX_ADMIN_PASSWORD)}"
     if [[ -z "$admin_password" ]]; then
         admin_password=$(openssl rand -hex 16)
         generated_admin_password=true
     fi
     [[ "$admin_password" =~ ^[A-Za-z0-9_-]{12,128}$ ]] || fail "REFLEX_ADMIN_PASSWORD must be at least 12 letters, digits, underscores, or hyphens"
 
-    turn_secret="${TURN_SECRET:-}"
+    turn_secret="${TURN_SECRET:-$(existing_value TURN_SECRET)}"
     if [[ -z "$turn_secret" ]]; then
         turn_secret=$(openssl rand -hex 32)
     fi
     [[ "$turn_secret" =~ ^[A-Za-z0-9_-]{32,256}$ ]] || fail "TURN_SECRET must be at least 32 letters, digits, underscores, or hyphens"
 
-    docker_ipv6="${REFLEX_DOCKER_IPV6:-false}"
-    allow_registration="${REFLEX_ALLOW_REGISTRATION:-false}"
+    docker_ipv6="${REFLEX_DOCKER_IPV6:-$(existing_value REFLEX_DOCKER_IPV6)}"
+    docker_ipv6="${docker_ipv6:-false}"
+    allow_registration="${REFLEX_ALLOW_REGISTRATION:-$(existing_value REFLEX_ALLOW_REGISTRATION)}"
+    allow_registration="${allow_registration:-false}"
     [[ "$docker_ipv6" == true || "$docker_ipv6" == false ]] || fail "REFLEX_DOCKER_IPV6 must be true or false"
     [[ "$allow_registration" == true || "$allow_registration" == false ]] || fail "REFLEX_ALLOW_REGISTRATION must be true or false"
-    if [[ -n "${TURN_EXTERNAL_IP:-}" && ! "$TURN_EXTERNAL_IP" =~ ^[A-Fa-f0-9.:/]+$ ]]; then
+    turn_external_ip="${TURN_EXTERNAL_IP:-$(existing_value TURN_EXTERNAL_IP)}"
+    if [[ -n "$turn_external_ip" && ! "$turn_external_ip" =~ ^[A-Fa-f0-9.:/]+$ ]]; then
         fail "TURN_EXTERNAL_IP must contain only IP address characters and an optional slash"
     fi
+    turn_urls="${REFLEX_TURN_URLS:-$(existing_value REFLEX_TURN_URLS)}"
+    if [[ "$turn_urls" == *$'\n'* || "$turn_urls" == *$'\r'* ]]; then
+        fail "REFLEX_TURN_URLS must be a comma-separated list of TURN URLs"
+    fi
 
+    configuration_file=$(mktemp "${install_dir}/.env.tmp.XXXXXX")
     {
         printf 'REFLEX_DOMAIN=%s\n' "$reflex_domain"
         printf 'TURN_DOMAIN=%s\n' "$turn_domain"
@@ -114,19 +131,36 @@ if [[ ! -f "$install_dir/.env" ]]; then
         printf 'REFLEX_ADMIN_USERNAME=%s\n' "$admin_username"
         printf 'REFLEX_ADMIN_PASSWORD=%s\n' "$admin_password"
         printf 'REFLEX_ALLOW_REGISTRATION=%s\n' "$allow_registration"
-        if [[ -n "${TURN_EXTERNAL_IP:-}" ]]; then
-            printf 'TURN_EXTERNAL_IP=%s\n' "$TURN_EXTERNAL_IP"
+        if [[ -n "$turn_external_ip" ]]; then
+            printf 'TURN_EXTERNAL_IP=%s\n' "$turn_external_ip"
         fi
-    } > "$install_dir/.env"
+        if [[ -n "$turn_urls" ]]; then
+            printf 'REFLEX_TURN_URLS=%s\n' "$turn_urls"
+        fi
+    } > "$configuration_file"
+    chmod 0600 "$configuration_file"
+    mv -f -- "$configuration_file" "$install_dir/.env"
+elif [[ "$update_configuration" == true ]]; then
+    [[ "${REFLEX_DOMAIN:-}" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]$ ]] || fail "set REFLEX_DOMAIN to a DNS host name"
+    [[ "${TURN_DOMAIN:-}" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]$ ]] || fail "set TURN_DOMAIN to a DNS host name"
+    [[ "${REFLEX_DOCKER_IPV6:-}" == true || "${REFLEX_DOCKER_IPV6:-}" == false ]] || fail "REFLEX_DOCKER_IPV6 must be true or false"
+    configuration_file=$(mktemp "${install_dir}/.env.tmp.XXXXXX")
+    {
+        sed -E '/^[[:space:]]*(export[[:space:]]+)?(REFLEX_DOMAIN|TURN_DOMAIN|REFLEX_DOCKER_IPV6)[[:space:]]*=/d' "$install_dir/.env"
+        printf '\nREFLEX_DOMAIN=%s\nTURN_DOMAIN=%s\nREFLEX_DOCKER_IPV6=%s\n' "$REFLEX_DOMAIN" "$TURN_DOMAIN" "$REFLEX_DOCKER_IPV6"
+    } > "$configuration_file"
+    mv -f -- "$configuration_file" "$install_dir/.env"
 fi
 
 chmod 0600 "$install_dir/.env"
+compose=(docker compose --project-name reflex --project-directory "$install_dir" --env-file "$install_dir/.env" --file "$install_dir/docker-compose.yml")
+(
+    unset REFLEX_DOMAIN TURN_DOMAIN TURN_SECRET TURN_EXTERNAL_IP REFLEX_TURN_URLS
+    unset REFLEX_DOCKER_IPV6 REFLEX_ADMIN_USERNAME REFLEX_ADMIN_PASSWORD REFLEX_ALLOW_REGISTRATION
+    "${compose[@]}" up -d --build --wait
+    "${compose[@]}" ps
+)
 printf '%s\n' "$release_version" > "$install_dir/.reflex-version"
-chmod 0644 "$install_dir/.reflex-version"
-
-compose=(docker compose --project-name reflex --project-directory "$install_dir" --file "$install_dir/docker-compose.yml")
-"${compose[@]}" up -d --build
-"${compose[@]}" ps
 
 printf '\nReflex %s is installed in %s\n' "$release_version" "$install_dir"
 web_domain="${REFLEX_DOMAIN:-}"

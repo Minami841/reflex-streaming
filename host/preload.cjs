@@ -2,6 +2,11 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('reflexHost', {
   getSettings: () => ipcRenderer.invoke('host:get-settings'),
+  getServerStatus: () => ipcRenderer.invoke('host:get-server-status'),
+  startLocalServer: (configuration) => ipcRenderer.invoke('host:start-local-server', configuration),
+  stopLocalServer: () => ipcRenderer.invoke('host:stop-local-server'),
+  deployVps: (configuration) => ipcRenderer.invoke('host:deploy-vps', configuration),
+  chooseServerFile: (kind) => ipcRenderer.invoke('host:choose-server-file', kind),
   getDevices: () => ipcRenderer.invoke('host:get-devices'),
   openViewer: (deviceId) => ipcRenderer.invoke('host:open-viewer', deviceId),
   getDisplaySource: () => ipcRenderer.invoke('host:get-display-source'),
