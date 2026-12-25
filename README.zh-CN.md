@@ -67,6 +67,14 @@ pnpm start
 
 先为 `REFLEX_DOMAIN` 和 `TURN_DOMAIN` 配置 DNS A 记录。具备公网路由 IPv6 时，再添加 AAAA 记录并设置 `REFLEX_DOCKER_IPV6=true`。复制根目录的 `.env.example` 为 `.env`，配置域名、长随机 `TURN_SECRET`、初始管理员账号和安全密码。
 
+也可以运行服务端安装脚本。它需要 `curl`、已运行的 Docker Engine 和 Compose v2，以及 OpenSSL。首次安装会在 `/opt/reflex/.env` 写入配置、生成并显示管理员密码，从 GitHub 最新 Release 下载部署文件并启动服务。再次运行会保留现有 `.env` 和 Reflex 数据卷。设置 `REFLEX_VERSION=v0.1.0` 可以固定安装版本。
+
+```sh
+sudo env REFLEX_DOMAIN=reflex.example.com TURN_DOMAIN=turn.example.com REFLEX_DOCKER_IPV6=true bash -c 'curl -fsSL https://raw.githubusercontent.com/Minami841/reflex-streaming/main/scripts/install-server.sh | bash'
+```
+
+安装脚本源码在 [scripts/install-server.sh](scripts/install-server.sh)。Docker 未配置 IPv6 时将 `REFLEX_DOCKER_IPV6` 设为 `false`。
+
 ```sh
 docker compose up -d --build
 ```

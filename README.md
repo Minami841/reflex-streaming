@@ -137,6 +137,14 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Create DNS A records for `REFLEX_DOMAIN` and `TURN_DOMAIN`. For a VPS with routed public IPv6, also create AAAA records and set `REFLEX_DOCKER_IPV6=true`. Set the public host names, a long random `TURN_SECRET`, and a private initial account password in `.env`. Then run:
 
+For an automated install from the latest GitHub release, use the server installer. It requires `curl`, Docker Engine with Compose v2, and OpenSSL. On the first install it writes `/opt/reflex/.env`, generates and prints an administrator password, downloads the deployment files from the selected GitHub release, and starts the services. Re-running it keeps the existing `.env` and Reflex data volume. Set `REFLEX_VERSION=v0.1.0` to install a specific release.
+
+```sh
+sudo env REFLEX_DOMAIN=reflex.example.com TURN_DOMAIN=turn.example.com REFLEX_DOCKER_IPV6=true bash -c 'curl -fsSL https://raw.githubusercontent.com/Minami841/reflex-streaming/main/scripts/install-server.sh | bash'
+```
+
+The installer source is [scripts/install-server.sh](scripts/install-server.sh). Use `REFLEX_DOCKER_IPV6=false` when Docker IPv6 is not configured.
+
 ```sh
 docker compose up -d --build
 ```
