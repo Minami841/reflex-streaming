@@ -7,6 +7,7 @@ const deviceNameInput = document.querySelector('#device-name');
 const usernameInput = document.querySelector('#username');
 const passwordInput = document.querySelector('#password');
 const keepConsoleVisibleInput = document.querySelector('#keep-console-visible');
+const autoStartInput = document.querySelector('#auto-start');
 const appShell = document.querySelector('#app-shell');
 const hostPreview = document.querySelector('#host-preview');
 const previewEmpty = document.querySelector('#preview-empty');
@@ -85,6 +86,7 @@ let localCandidates = [];
 let answerSent = false;
 let currentDeviceName = 'Gaming PC';
 let deviceListRequest = 0;
+let startupLogin = false;
 
 initialize();
 
@@ -138,6 +140,7 @@ async function initialize() {
     field.addEventListener('input', () => { passwordInput.value = ''; });
   }
   keepConsoleVisibleInput.checked = settings.keepConsoleVisible === true;
+  autoStartInput.checked = settings.autoStart === true;
   deviceTitle.textContent = settings.deviceName || 'Gaming PC';
   detailDeviceName.textContent = settings.deviceName || 'Gaming PC';
   currentDeviceName = settings.deviceName || 'Gaming PC';
@@ -148,6 +151,10 @@ async function initialize() {
   loginPlatformLabel.textContent = `${platformName.toUpperCase()} DESKTOP CLIENT`;
   window.reflexHost.onEvent(handleHostEvent);
   loginForm.addEventListener('submit', handleLogin);
+  if (settings.autoStart && password) {
+    startupLogin = true;
+    loginForm.requestSubmit();
+  }
   logoutButton.addEventListener('click', () => window.reflexHost.logout());
   document.querySelector('#server-manager-open').addEventListener('click', openServerManager);
   document.querySelector('#server-manager-sidebar-open').addEventListener('click', openServerManager);
@@ -408,13 +415,19 @@ async function handleLogin(event) {
     deviceName: deviceNameInput.value,
     username: usernameInput.value,
     password: passwordInput.value,
-    keepConsoleVisible: keepConsoleVisibleInput.checked
+    keepConsoleVisible: keepConsoleVisibleInput.checked,
+    autoStart: autoStartInput.checked
   });
   setLoginLoading(false);
   if (!result.ok) {
     loginError.textContent = result.message;
+    if (startupLogin) {
+      startupLogin = false;
+      void window.reflexHost.showWindow();
+    }
     return;
   }
+  startupLogin = false;
   document.body.classList.add('authenticated');
   sidebarAccount.textContent = result.username;
   detailOwner.textContent = `账户 · ${result.username}`;
@@ -423,6 +436,11 @@ async function handleLogin(event) {
   currentDeviceName = deviceNameInput.value.trim();
   passwordInput.value = '';
   passwordStorageNote.hidden = result.passwordSaved;
+  autoStartInput.checked = result.autoStart === true;
+  if (result.autoStartMessage) {
+    sidebarViewerError.textContent = result.autoStartMessage;
+    sidebarViewerError.hidden = false;
+  }
   sidebarAccount.textContent = result.username;
   detailOwner.textContent = `账户 · ${result.username}`;
   setStatus('registering');
@@ -507,6 +525,10 @@ async function refreshDeviceList() {
 }
 
 function handleHostEvent(message) {
+  if (message.type === 'host:auto-start') {
+    autoStartInput.checked = message.enabled === true;
+    return;
+  }
   if (message.type === 'host:local-server-stopped') {
     void refreshLocalServerStatus();
     return;

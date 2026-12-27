@@ -1,0 +1,3 @@
+30ec612ac610ce5c7ae630f13d1329430aa88f69b3fdec335f9cb0786038dbb2  Reflex-0.1.4-android-debug.apk
+49e396846e703bfad14c996c9c08ca13d258c0e66f15707e0c2bcc9c7fec75c1  Reflex-0.1.4-linux-amd64.deb
+d0691c999ad46c0d895ad3fa2dadf2beb3c2c77ad597d046af20d6a863e2d50d  Reflex-0.1.4-win-x64.exe

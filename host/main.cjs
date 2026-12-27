@@ -1,16 +1,25 @@
-const { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, safeStorage, screen } = require('electron');
+const { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, safeStorage, screen, Tray } = require('electron');
 const { randomUUID } = require('node:crypto');
 const { isIP } = require('node:net');
 const os = require('node:os');
-const { readFile, writeFile, mkdir, appendFile, open, stat } = require('node:fs/promises');
+const { readFile, writeFile, mkdir, appendFile, open, rename, unlink, stat } = require('node:fs/promises');
 const { execFileSync, fork, spawn } = require('node:child_process');
 const path = require('node:path');
 const readline = require('node:readline');
 const WebSocket = require('ws');
 const { Bonjour } = require('bonjour-service');
 const { createInputRouter } = require('./gamepad.cjs');
+const { minimizeToTray } = require('./window-lifecycle.cjs');
 
 app.setAppUserModelId('com.reflex.streaming.host');
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    showMainWindow();
+  });
+}
 app.commandLine.appendSwitch('enable-webrtc-hw-encoding');
 app.commandLine.appendSwitch('enable-webrtc-hw-decoding');
 if (process.platform === 'linux') app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer');
@@ -21,7 +30,9 @@ if (app.isPackaged && !app.commandLine.hasSwitch('user-data-dir')) {
 const settingsPath = path.join(app.getPath('userData'), 'host-settings.json');
 let window;
 let viewerWindow;
+let tray;
 let viewerWindowRequest = 0;
+let quitting = false;
 let socket;
 let sessionCookie;
 let activeViewerId;
@@ -38,16 +49,23 @@ let localServerRunning = false;
 let vpsDeploymentProcess;
 let localServerConfiguration = { port: 4173, allowRegistration: false, https: false };
 let userRequestedLogout = false;
-let settings = { deviceId: randomUUID(), serverUrl: 'http://127.0.0.1:4173', deviceName: 'Gaming PC', username: '', keepConsoleVisible: false };
+let settings = {
+  deviceId: randomUUID(), serverUrl: 'http://127.0.0.1:4173', deviceName: 'Gaming PC',
+  username: '', keepConsoleVisible: false, autoStart: false
+};
 
 app.whenReady().then(async () => {
+  if (!hasSingleInstanceLock) return;
   await loadSettings();
   installIpcHandlers();
-  createWindow();
+  const password = settings.autoStart ? readSavedPassword() : '';
+  const backgroundLaunch = app.commandLine.hasSwitch('background') && Boolean(password);
+  const trayReady = await createTray().then(() => true, () => false);
+  createWindow({ showOnReady: !(backgroundLaunch && trayReady) });
 });
 
-app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => {
+  quitting = true;
   userRequestedLogout = true;
   clearTimeout(reconnectTimer);
   closeInputHelper();
@@ -55,12 +73,14 @@ app.on('before-quit', () => {
   localServerProcess?.kill();
   vpsDeploymentProcess?.kill();
   stopAdvertising();
+  removeTray();
 });
 
 function installIpcHandlers() {
   ipcMain.handle('host:get-settings', () => ({
     deviceId: settings.deviceId, serverUrl: settings.serverUrl, deviceName: settings.deviceName,
     username: settings.username, keepConsoleVisible: settings.keepConsoleVisible,
+    autoStart: settings.autoStart === true,
     password: readSavedPassword(), platform: getHostPlatform(),
     captureDisplaySourceId: settings.captureDisplaySourceId || '',
     allowClipboard: settings.allowClipboard === true,
@@ -94,6 +114,13 @@ function installIpcHandlers() {
   });
   ipcMain.handle('host:save-received-file', (_event, viewerId, filename, bytes) => saveReceivedFile(viewerId, filename, bytes));
   ipcMain.handle('host:login', async (_event, credentials) => login(credentials));
+  ipcMain.handle('host:show-window', () => {
+    if (window && !window.isDestroyed()) {
+      window.show();
+      window.focus();
+    }
+    return { ok: true };
+  });
   ipcMain.handle('host:logout', () => {
     logout();
     sendToWindow({ type: 'host:signed-out' });
@@ -613,20 +640,193 @@ async function login(credentials) {
     sessionCookie = response.headers.get('set-cookie')?.split(';')[0];
     if (!sessionCookie) return { ok: false, message: 'The server did not return a session cookie.' };
 
+    const wasAutoStart = settings.autoStart === true;
+    const savedPassword = encryptPassword(credentials.password);
+    const wantsAutoStart = credentials.autoStart === true;
     settings = {
       ...settings,
       serverUrl: serverUrl.toString().replace(/\/$/, ''),
       deviceName: requestedName,
       username: result.username,
       keepConsoleVisible: credentials.keepConsoleVisible === true,
-      savedPassword: encryptPassword(credentials.password)
+      savedPassword,
+      autoStart: wantsAutoStart && Boolean(savedPassword)
     };
     await saveSettings();
+    let autoStartResult = { ok: true };
+    if (wantsAutoStart && !savedPassword) {
+      const disabled = wasAutoStart ? await applyAutoStart(false) : { ok: true };
+      autoStartResult = disabled.ok
+        ? { ok: false, message: '系统密钥环不可用，无法保存密码供开机自动登录。' }
+        : { ok: false, message: '无法关闭之前的开机启动设置。' };
+    } else if (wantsAutoStart || wasAutoStart) {
+      autoStartResult = await applyAutoStart(settings.autoStart);
+    }
+    if (!autoStartResult.ok && settings.autoStart) {
+      settings.autoStart = false;
+      await saveSettings().catch(() => {});
+    }
+    updateTrayMenu();
     connectSignaling(serverUrl);
-    return { ok: true, username: result.username, passwordSaved: Boolean(settings.savedPassword) };
+    return {
+      ok: true,
+      username: result.username,
+      passwordSaved: Boolean(savedPassword),
+      autoStart: settings.autoStart,
+      autoStartMessage: autoStartResult.ok ? '' : autoStartResult.message
+    };
   } catch {
     return { ok: false, message: 'Could not reach the Reflex server.' };
   }
+}
+
+async function setAutoStart(enabled) {
+  if (typeof enabled !== 'boolean') return { ok: false, message: '无效的开机启动设置。' };
+  if (enabled && !settings.savedPassword) {
+    return { ok: false, message: '请先在系统密钥环中保存登录密码，才能启用开机自动登录。' };
+  }
+  const previous = settings.autoStart === true;
+  const result = await applyAutoStart(enabled);
+  if (!result.ok) return result;
+  settings.autoStart = enabled;
+  try {
+    await saveSettings();
+  } catch {
+    settings.autoStart = previous;
+    await applyAutoStart(previous).catch(() => {});
+    return { ok: false, message: '无法保存开机启动设置。' };
+  }
+  if (!enabled && window && !window.isDestroyed()) {
+    window.show();
+    window.focus();
+  }
+  sendToWindow({ type: 'host:auto-start', enabled });
+  updateTrayMenu();
+  return { ok: true, enabled };
+}
+
+async function applyAutoStart(enabled) {
+  if (!['win32', 'linux'].includes(process.platform)) {
+    return { ok: false, message: '开机自动运行仅支持 Windows 和 Linux。' };
+  }
+  try {
+    if (process.platform === 'win32') {
+      const args = app.isPackaged
+        ? ['--background']
+        : [path.resolve(__dirname, '..'), '--background'];
+      app.setLoginItemSettings({
+        openAtLogin: enabled,
+        path: app.getPath('exe'),
+        args
+      });
+    } else {
+      await updateLinuxAutostart(enabled);
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, message: '无法更新系统开机启动设置。' };
+  }
+}
+
+const linuxAutostartPath = () => path.join(
+  path.resolve(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config')),
+  'autostart',
+  'reflex.desktop'
+);
+
+function escapeDesktopExecArgument(argument) {
+  return '"' + argument.replace(/(["\\`$])/g, '\\$1') + '"';
+}
+
+async function updateLinuxAutostart(enabled) {
+  const target = linuxAutostartPath();
+  if (!enabled) {
+    await unlink(target).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    return;
+  }
+  const executable = app.getPath('exe');
+  const argumentsList = app.isPackaged
+    ? ['--background']
+    : [path.resolve(__dirname, '..'), '--background'];
+  const exec = [executable, ...argumentsList].map(escapeDesktopExecArgument).join(' ');
+  await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+  const temporary = target + '.' + randomUUID() + '.tmp';
+  try {
+    await writeFile(temporary, [
+      '[Desktop Entry]',
+      'Type=Application',
+      'Name=Reflex',
+      'Comment=Start Reflex in the background',
+      'Exec=' + exec,
+      'Terminal=false',
+      'StartupNotify=false',
+      'X-GNOME-Autostart-enabled=true',
+      ''
+    ].join('\n'), { mode: 0o600 });
+    await rename(temporary, target);
+  } catch (error) {
+    await unlink(temporary).catch(() => {});
+    throw error;
+  }
+}
+
+async function createTray() {
+  if (tray) return;
+  if (!app.isReady()) throw new Error('Tray is unavailable before the app is ready.');
+  const icon = await app.getFileIcon(app.getPath('exe'), { size: 'small' });
+  tray = new Tray(icon);
+  tray.setToolTip('Reflex');
+  updateTrayMenu();
+  tray.on('click', () => {
+    if (!window || window.isDestroyed()) {
+      showMainWindow();
+      return;
+    }
+    if (window.isVisible()) window.hide();
+    else {
+      window.show();
+      window.focus();
+    }
+  });
+  tray.on('double-click', showMainWindow);
+}
+
+function showMainWindow() {
+  if (!window || window.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  window.show();
+  window.focus();
+}
+
+function updateTrayMenu() {
+  if (!tray) return;
+  tray.setContextMenu(Menu.buildFromTemplate([
+    {
+      label: '打开 Reflex',
+      click: showMainWindow
+    },
+    {
+      label: '开机自动运行',
+      type: 'checkbox',
+      checked: settings.autoStart === true,
+      click: async (item) => {
+        const result = await setAutoStart(item.checked);
+        if (!result.ok) updateTrayMenu();
+      }
+    },
+    { type: 'separator' },
+    { label: '退出 Reflex', click: () => app.quit() }
+  ]));
+}
+
+function removeTray() {
+  if (!tray) return;
+  tray.destroy();
+  tray = undefined;
 }
 
 function canStorePassword() {
@@ -636,12 +836,16 @@ function canStorePassword() {
 
 function encryptPassword(password) {
   try {
-    if (canStorePassword()) return safeStorage.encryptString(password).toString('base64');
-    if (process.platform === 'linux' && process.env.WSL_DISTRO_NAME) {
-      const encrypted = protectInWsl('Protect', Buffer.from(password, 'utf8').toString('base64'));
-      if (encrypted) return 'wsl-dpapi:' + encrypted;
+    if (canStorePassword()) {
+      return safeStorage.encryptString(password).toString('base64');
     }
   } catch {}
+  if (process.platform === 'linux' && process.env.WSL_DISTRO_NAME) {
+    try {
+      const encrypted = protectInWsl('Protect', Buffer.from(password, 'utf8').toString('base64'));
+      if (encrypted) return 'wsl-dpapi:' + encrypted;
+    } catch {}
+  }
 }
 
 function readSavedPassword() {
@@ -992,7 +1196,7 @@ function sendToWindow(message) {
   if (window && !window.isDestroyed()) window.webContents.send('host:event', message);
 }
 
-function createWindow() {
+function createWindow({ showOnReady = true } = {}) {
   window = new BrowserWindow({
     width: 1050,
     height: 820,
@@ -1011,8 +1215,13 @@ function createWindow() {
   });
   window.webContents.on('will-navigate', (event) => event.preventDefault());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.on('close', (event) => {
+    minimizeToTray(event, window, Boolean(tray), quitting);
+  });
   window.on('closed', closeViewerWindow);
-  window.once('ready-to-show', () => window.show());
+  window.once('ready-to-show', () => {
+    if (showOnReady) window.show();
+  });
   window.loadFile(path.join(__dirname, 'index.html'));
 }
 

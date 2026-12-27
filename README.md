@@ -82,6 +82,8 @@ pnpm start
 
 Closing the Host application disconnects the device. The input helper supports keyboard, pointer buttons, relative pointer movement and wheel input. Web, desktop, and Android viewers can send standard gamepad reports including dual sticks and analog triggers. The host can expose a virtual Xbox 360 controller through ViGEmBus on Windows or uinput on Linux. Keyboard mapping is used when the virtual controller is unavailable. [Windows and Linux setup](README.zh-CN.md#低延迟与手柄)
 
+Select **开机自动运行并后台登录** on the desktop login form to start the client when the Windows user or Linux desktop session signs in. Reflex saves the login password with the operating system credential store, signs in automatically, and stays available from the system tray. Left-click the tray icon to show or hide the window. Right-click it to disable startup or quit.
+
 The server configuration dialog in the desktop client can start a dual-stack Reflex server. Use LAN HTTP for local access, or select public HTTPS and supply a domain, a trusted PEM certificate chain, and its private key. Open or forward the configured TCP port. Configure an external TURN server and shared secret if peers need a relay. The local server runs while the desktop client is open.
 
 The public VPS tab uses OpenSSH to run the bundled installer on the VPS, where it downloads the deployment files from GitHub Releases. It supports a custom SSH port, a selected private key or an SSH agent, and a verified host key in known_hosts. The VPS needs Docker Compose v2 and a root SSH account or non-interactive sudo. See the VPS deployment section for DNS and firewall setup.

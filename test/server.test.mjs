@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import inputRouter from '../host/gamepad.cjs';
+import windowLifecycle from '../host/window-lifecycle.cjs';
 
 let serverProcess;
 let baseUrl;
@@ -220,6 +221,29 @@ test('preserves analog gamepad values and releases mapped keys when native forwa
     ['KeyA', 'down'], ['KeyJ', 'down'], ['ShiftLeft', 'down'],
     ['KeyA', 'up'], ['KeyJ', 'up'], ['ShiftLeft', 'up']
   ]);
+});
+
+test('closing Reflex hides it to the tray and quitting allows the window to close', () => {
+  const calls = [];
+  const window = { hide: () => calls.push('hide'), minimize: () => calls.push('minimize') };
+  let prevented = false;
+  const event = { preventDefault: () => { prevented = true; } };
+
+  assert.equal(windowLifecycle.minimizeToTray(event, window, true, false), true);
+  assert.equal(prevented, true);
+  assert.deepEqual(calls, ['hide']);
+
+  calls.length = 0;
+  prevented = false;
+  assert.equal(windowLifecycle.minimizeToTray(event, window, false, false), true);
+  assert.equal(prevented, true);
+  assert.deepEqual(calls, ['minimize']);
+
+  calls.length = 0;
+  prevented = false;
+  assert.equal(windowLifecycle.minimizeToTray(event, window, true, true), false);
+  assert.equal(prevented, false);
+  assert.deepEqual(calls, []);
 });
 
 test('lists shared host devices and requires host approval before routing media signaling', async (context) => {

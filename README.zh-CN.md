@@ -14,12 +14,14 @@ Windows、Linux 和 Android 安装包可从 [GitHub Releases](https://github.com
 
 安装并打开 Reflex。在服务器地址中填写运行 Reflex 服务端的地址，填写账号密码，并给本机设置一个容易辨认的名称。登录后，设备会出现在左侧列表中。
 
+登录时勾选 **开机自动运行并后台登录**，Reflex 会保存加密凭据并在 Windows 登录时自动启动；Linux 会添加当前桌面用户的 XDG 自动启动项。客户端启动后自动登录并保持设备在线。左键点击托盘图标可显示或隐藏窗口，右键菜单可关闭自动启动或退出 Reflex。系统密钥环不可用时会提示无法启用自动登录。
+
 ### Linux
 
 安装 Debian 或 Ubuntu 包：
 
 ```sh
-sudo apt install ./Reflex-0.1.2-linux-amd64.deb
+sudo apt install ./Reflex-0.1.4-linux-amd64.deb
 ```
 
 启动应用菜单中的 Reflex，或运行 `reflex`。需要使用 X11/XWayland 输入注入时，安装包会安装 `xdotool`。Wayland 桌面采集依赖桌面提供 PipeWire 门户。

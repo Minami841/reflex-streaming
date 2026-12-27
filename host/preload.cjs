@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('reflexHost', {
   configureWake: (deviceId, options) => ipcRenderer.invoke('host:configure-wake', deviceId, options),
   wakeDevice: (deviceId) => ipcRenderer.invoke('host:wake-device', deviceId),
   login: (credentials) => ipcRenderer.invoke('host:login', credentials),
+  showWindow: () => ipcRenderer.invoke('host:show-window'),
   logout: () => ipcRenderer.invoke('host:logout'),
   respondToViewer: (viewerId, accept) => ipcRenderer.send('host:viewer-response', { viewerId, accept }),
   sendSignal: (viewerId, signal) => ipcRenderer.send('host:signal', { viewerId, payload: signal }),
