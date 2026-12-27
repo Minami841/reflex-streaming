@@ -9,7 +9,11 @@ internal data class StreamStats(
     val framesPerSecond: Double?,
     val videoMbps: Double?,
     val roundTripMs: Double?,
-    val route: StreamRoute?
+    val route: StreamRoute?,
+    val protocol: String?,
+    val jitterMs: Double?,
+    val packetLossPercent: Double?,
+    val decodeMs: Double?
 )
 
 internal enum class StreamRoute { DIRECT, RELAY }
@@ -46,6 +50,9 @@ internal class StreamStatsSampler {
             localType != null && remoteType != null -> StreamRoute.DIRECT
             else -> null
         }
+        val lost = rate("packetsLost", 1.0)
+        val received = rate("packetsReceived", 1.0)
+        val frames = rate("framesDecoded", 1.0)
 
         return StreamStats(
             width = video?.number("frameWidth")?.toInt()?.takeIf { it > 0 },
@@ -53,7 +60,11 @@ internal class StreamStatsSampler {
             framesPerSecond = video?.number("framesPerSecond") ?: rate("framesDecoded", 1_000_000.0),
             videoMbps = rate("bytesReceived", 8.0),
             roundTripMs = pair?.number("currentRoundTripTime")?.times(1000),
-            route = route
+            route = route,
+            protocol = local?.members?.get("protocol") as? String,
+            jitterMs = video?.number("jitter")?.times(1000),
+            packetLossPercent = if (lost != null && received != null && lost + received > 0) 100 * lost / (lost + received) else null,
+            decodeMs = if (frames != null && frames > 0) rate("totalDecodeTime", 1000.0)?.div(frames) else null
         )
     }
 

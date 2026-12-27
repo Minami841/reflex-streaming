@@ -83,6 +83,9 @@ class ReflexViewModel(application: Application) : AndroidViewModel(application) 
     private var localOfferSent = false
     private var refreshJob: Job? = null
     private var mediaTimeoutJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var reconnectAttempts = 0
+    private var rejoinAllowed = false
     private var streamGeneration = 0
     private val eglBase = EglBase.create()
     private val peerFactory: PeerConnectionFactory by lazy { createPeerConnectionFactory() }
@@ -96,6 +99,14 @@ class ReflexViewModel(application: Application) : AndroidViewModel(application) 
     var isAuthenticated by mutableStateOf(false)
     var busy by mutableStateOf(false)
     var errorMessage by mutableStateOf("")
+    var localServers by mutableStateOf(emptyList<LocalServer>())
+        private set
+    var discoveryStatus by mutableStateOf("")
+        private set
+    var discovering by mutableStateOf(false)
+        private set
+    var wakeStatus by mutableStateOf("")
+        private set
     var connectionState by mutableStateOf("待连接")
     var streamMessage by mutableStateOf("从在线设备中选择一台主机开始连接。")
     var activeDevice by mutableStateOf<ReflexDevice?>(null)
@@ -103,6 +114,13 @@ class ReflexViewModel(application: Application) : AndroidViewModel(application) 
     var remoteVideoWidth by mutableStateOf(0)
         private set
     var remoteVideoHeight by mutableStateOf(0)
+        private set
+    val tools = SessionTools(application, viewModelScope)
+    private var qualityChannel: DataChannel? = null
+    private var qualityRequestId = 0
+    var quality by mutableStateOf(StreamQuality())
+        private set
+    var qualityStatus by mutableStateOf("")
         private set
 
     init {
@@ -115,6 +133,49 @@ class ReflexViewModel(application: Application) : AndroidViewModel(application) 
         if (!savedCookie.isNullOrBlank()) {
             cookieJar.setCookie(savedCookie, serverUrl)
             viewModelScope.launch { restoreSession() }
+        }
+    }
+
+    fun discoverServers() {
+        if (discovering) return
+        discovering = true
+        discoveryStatus = "正在搜索…"
+        localServers = emptyList()
+        viewModelScope.launch {
+            try {
+                localServers = discoverLocalServers(getApplication<Application>())
+                discoveryStatus = if (localServers.isEmpty()) "未发现可连接的局域网服务器。" else "请选择服务器。"
+            } catch (_: SecurityException) {
+                discoveryStatus = "系统未允许局域网发现。"
+            } catch (_: IllegalStateException) {
+                discoveryStatus = "无法启动局域网发现。"
+            } finally {
+                discovering = false
+            }
+        }
+    }
+
+    fun wakeAddress(deviceId: String): String = preferences.getString("wake-$deviceId", "").orEmpty()
+
+    fun configureWake(deviceId: String, value: String): Boolean {
+        if (value.isBlank()) {
+            preferences.edit().remove("wake-$deviceId").apply()
+            return true
+        }
+        val mac = normalizeMacAddress(value.trim()) ?: return false
+        preferences.edit().putString("wake-$deviceId", mac).apply()
+        return true
+    }
+
+    fun wakeDevice(deviceId: String) {
+        val mac = normalizeMacAddress(wakeAddress(deviceId)) ?: return
+        viewModelScope.launch {
+            wakeStatus = try {
+                sendWakePacket(mac)
+                "已发送局域网唤醒包，等待设备上线。"
+            } catch (_: java.io.IOException) {
+                "未能发送局域网唤醒包。"
+            }
         }
     }
 
@@ -245,6 +306,11 @@ class ReflexViewModel(application: Application) : AndroidViewModel(application) 
     fun connectTo(device: ReflexDevice) {
         if (busy || device.status != "online") return
         endSession("")
+        quality = StreamQuality.parse(preferences.getString("quality-${device.id}", null))
+        connectStream(device)
+    }
+
+    private fun connectStream(device: ReflexDevice) {
         selectedDeviceId = device.id
         activeDevice = device
         connectionState = "正在请求连接"
@@ -257,6 +323,10 @@ class ReflexViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val request = Request.Builder().url(webSocketUrl).build()
+        mediaTimeoutJob = viewModelScope.launch {
+            delay(30_000)
+            if (generation == streamGeneration) retryStream("等待主机或媒体协商超时。")
+        }
         socket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 onCurrentStream(generation) {
@@ -269,16 +339,16 @@ class ReflexViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             override fun onFailure(webSocket: WebSocket, throwable: Throwable, response: Response?) {
-                onCurrentStream(generation) { endSession(throwable.message ?: "信令连接失败。") }
+                onCurrentStream(generation) { retryStream("信令连接失败。") }
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)
-                onCurrentStream(generation) { endSession("信令连接已结束，请重试。") }
+                onCurrentStream(generation) { retryStream("信令连接中断。") }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                onCurrentStream(generation) { endSession("信令连接已结束，请重试。") }
+                onCurrentStream(generation) { retryStream("信令连接中断。") }
             }
         })
     }
@@ -298,9 +368,11 @@ class ReflexViewModel(application: Application) : AndroidViewModel(application) 
             }
             "viewer:accepted" -> {
                 if (peerConnection != null) return
+                rejoinAllowed = true
                 hostPeerId = message.optString("hostId")
                 connectionState = "建立媒体连接"
                 streamMessage = "正在协商低延迟媒体链路。"
+                mediaTimeoutJob?.cancel()
                 mediaTimeoutJob = viewModelScope.launch {
                     delay(30_000)
                     if (generation != streamGeneration) return@launch
@@ -309,7 +381,7 @@ class ReflexViewModel(application: Application) : AndroidViewModel(application) 
                     } else {
                         "媒体连接超时，请检查主机网络或 TURN 配置。"
                     }
-                    endSession(message)
+                    retryStream(message)
                 }
                 val iceServers = message.optJSONArray("iceServers") ?: JSONArray()
                 createReceiver(webSocket, iceServers, generation)
@@ -327,9 +399,13 @@ class ReflexViewModel(application: Application) : AndroidViewModel(application) 
                     "viewer_rejected" to "主机拒绝了连接请求。",
                     "join_rate_limited" to "连接请求过于频繁，请稍后重试。"
                 )
-                endSession(labels[message.optString("code")] ?: message.optString("message", "连接失败。"))
+                val code = message.optString("code")
+                val text = labels[code] ?: message.optString("message", "连接失败。")
+                if (code in setOf("host_offline", "host_busy") && reconnectAttempts > 0) retryStream(text)
+                else endSession(text)
             }
-            "session:ended" -> endSession(if (message.optString("reason") == "host_ended") "串流由主机结束。" else "主机已断开连接。")
+            "session:ended" -> if (message.optString("reason") == "host_disconnected") retryStream("主机连接中断。")
+                else endSession("串流由主机结束。")
         }
     }
 
@@ -366,10 +442,18 @@ class ReflexViewModel(application: Application) : AndroidViewModel(application) 
                         PeerConnection.PeerConnectionState.CONNECTED -> {
                             mediaTimeoutJob?.cancel()
                             mediaTimeoutJob = null
+                            reconnectAttempts = 0
                             connectionState = "已连接"
                             streamMessage = "视频通过 WebRTC 接收。轻触画面点击，拖动移动鼠标。"
                         }
-                        PeerConnection.PeerConnectionState.FAILED -> endSession("媒体连接失败，请检查主机网络或 TURN 配置。")
+                        PeerConnection.PeerConnectionState.FAILED -> retryStream("媒体连接失败，请检查主机网络或 TURN 配置。")
+                        PeerConnection.PeerConnectionState.DISCONNECTED -> {
+                            mediaTimeoutJob?.cancel()
+                            mediaTimeoutJob = viewModelScope.launch {
+                                delay(5_000)
+                                if (generation == streamGeneration) retryStream("媒体连接中断。")
+                            }
+                        }
                         else -> Unit
                     }
                 }
@@ -420,6 +504,26 @@ class ReflexViewModel(application: Application) : AndroidViewModel(application) 
             maxRetransmits = 0
         })
         actionChannel = connection.createDataChannel("reflex-input-actions", DataChannel.Init().apply { ordered = true })
+        tools.bind(connection.createDataChannel("reflex-session-tools", DataChannel.Init()))
+        qualityChannel = connection.createDataChannel("reflex-stream-quality", DataChannel.Init()).also { channel ->
+            channel.registerObserver(object : DataChannel.Observer {
+                override fun onBufferedAmountChange(previousAmount: Long) = Unit
+                override fun onStateChange() = Unit
+                override fun onMessage(buffer: DataChannel.Buffer) {
+                    if (buffer.binary || buffer.data.remaining() > 256) return
+                    val bytes = ByteArray(buffer.data.remaining()).also { buffer.data.get(it) }
+                    onCurrentStream(generation) {
+                        val message = runCatching { JSONObject(bytes.toString(Charsets.UTF_8)) }.getOrNull() ?: return@onCurrentStream
+                        when (message.optString("type")) {
+                            "ready" -> sendQuality()
+                            "result" -> if (message.optInt("id") == qualityRequestId) {
+                                qualityStatus = if (message.optBoolean("ok")) "画质上限已应用。" else "主机无法应用所选画质。"
+                            }
+                        }
+                    }
+                }
+            })
+        }
         connection.createOffer(object : SdpObserver {
             override fun onCreateSuccess(description: SessionDescription) {
                 onCurrentStream(generation) {
@@ -517,8 +621,26 @@ class ReflexViewModel(application: Application) : AndroidViewModel(application) 
         sendMotion(JSONObject().put("type", "pointer-motion").put("x", x.toDouble()).put("y", y.toDouble()))
     }
 
-    fun sendAnalogStick(x: Float, y: Float) {
-        sendAction(JSONObject().put("type", "gamepad-state").put("axes", JSONArray().put(x.toDouble()).put(y.toDouble())))
+    fun sendGamepad(axes: FloatArray, buttons: FloatArray) {
+        if (actionChannel?.bufferedAmount()?.let { it > 16 * 1024 } == true &&
+            (axes.any { it != 0f } || buttons.any { it != 0f })) return
+        sendAction(JSONObject().put("type", "gamepad-state")
+            .put("axes", JSONArray(axes.toList())).put("buttons", JSONArray(buttons.toList())))
+    }
+
+    fun selectQuality(value: StreamQuality) {
+        val device = activeDevice ?: return
+        quality = value
+        preferences.edit().putString("quality-${device.id}", value.toString()).apply()
+        qualityStatus = "偏好已保存，等待主机应用。"
+        sendQuality()
+    }
+
+    private fun sendQuality() {
+        if (qualityChannel?.state() != DataChannel.State.OPEN) return
+        qualityRequestId += 1
+        sendChannel(qualityChannel, JSONObject().put("type", "set").put("id", qualityRequestId)
+            .put("height", quality.height).put("fps", quality.fps).put("mbps", quality.mbps))
     }
 
     fun sendWheel(delta: Int) {
@@ -549,6 +671,35 @@ class ReflexViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun endSession(message: String) {
+        reconnectJob?.cancel()
+        reconnectJob = null
+        rejoinAllowed = false
+        reconnectAttempts = 0
+        closeStream()
+        activeDevice = null
+        connectionState = "待连接"
+        streamMessage = "从在线设备中选择一台主机开始连接。"
+        if (message.isNotBlank()) errorMessage = message
+    }
+
+    private fun retryStream(message: String) {
+        val device = activeDevice
+        if (!rejoinAllowed || device == null || reconnectAttempts >= 4) {
+            endSession(message)
+            return
+        }
+        closeStream()
+        reconnectAttempts += 1
+        connectionState = "正在重连"
+        streamMessage = "$message 正在重试（$reconnectAttempts/4）。"
+        reconnectJob?.cancel()
+        reconnectJob = viewModelScope.launch {
+            delay(1000L shl (reconnectAttempts - 1))
+            connectStream(device)
+        }
+    }
+
+    private fun closeStream() {
         streamGeneration += 1
         mediaTimeoutJob?.cancel()
         mediaTimeoutJob = null
@@ -560,6 +711,11 @@ class ReflexViewModel(application: Application) : AndroidViewModel(application) 
         peerConnection = null
         motionChannel?.dispose()
         actionChannel?.dispose()
+        tools.close()
+        qualityChannel?.unregisterObserver()
+        qualityChannel?.dispose()
+        qualityChannel = null
+        qualityStatus = ""
         motionChannel = null
         actionChannel = null
         hostPeerId = null
@@ -570,10 +726,6 @@ class ReflexViewModel(application: Application) : AndroidViewModel(application) 
         remoteVideoTrack = null
         remoteVideoWidth = 0
         remoteVideoHeight = 0
-        activeDevice = null
-        connectionState = "待连接"
-        streamMessage = "从在线设备中选择一台主机开始连接。"
-        if (message.isNotBlank()) errorMessage = message
     }
 
     private fun clearSession() {

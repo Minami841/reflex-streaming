@@ -109,6 +109,14 @@ h1 { margin: 9px 0 5px; font-size: 28px; font-weight: 600; letter-spacing: -.7px
 .dialog-note, .quality-status { margin: 12px 0; color: #a2a8b8; font-size: 12px; line-height: 1.6; }
 .quality-apply { min-width: 76px; height: 33px; font-size: 12px; }
 .quality-apply:disabled { opacity: .55; cursor: wait; }
+.preset-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.preset-row button, #switch-source, #incoming-file { min-height: 32px; padding: 4px 9px; font-size: 12px; }
+#session-tools h3 { margin: 16px 0 7px; font-size: 13px; }
+.diagnostic-text { color: #b1b7c5; white-space: pre-line; font-size: 12px; line-height: 1.6; }
+.tool-field { display: grid; gap: 6px; margin: 6px 0 9px; font-size: 12px; }
+.tool-field select, .tool-field textarea { min-width: 0; width: 100%; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); padding: 6px; font: inherit; }
+#incoming-file { display: inline-flex; align-items: center; text-decoration: none; }
+#incoming-file[hidden] { display: none; }
 .guide-steps { margin: 0; font-size: 13px; line-height: 1.65; }
 .guide-steps dt { color: #e2d8ff; font-weight: 600; }
 .guide-steps dd { margin: 3px 0 14px; color: #b1b7c5; }

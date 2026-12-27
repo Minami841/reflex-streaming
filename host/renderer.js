@@ -50,8 +50,27 @@ const localServerAddresses = document.querySelector('#local-server-addresses');
 const vpsServerForm = document.querySelector('#vps-server-form');
 const vpsServerStatus = document.querySelector('#vps-server-status');
 const vpsDeployOutput = document.querySelector('#vps-deploy-output');
+const captureDialog = document.querySelector('#capture-dialog');
+const captureSelect = document.querySelector('#capture-source');
+const captureStatus = document.querySelector('#capture-status');
+const captureDialogStatus = document.querySelector('#capture-dialog-status');
+const wakeDialog = document.querySelector('#wake-dialog');
+const wakeMac = document.querySelector('#wake-mac');
+const wakeBroadcast = document.querySelector('#wake-broadcast');
+const toolsStatus = document.querySelector('#host-tools-status');
+const sendSessionFile = document.querySelector('#send-session-file');
+const toolOptions = {
+  clipboard: document.querySelector('#allow-clipboard'),
+  files: document.querySelector('#allow-files'),
+  remoteDisplays: document.querySelector('#allow-displays')
+};
 
 let settings;
+let chosenSource;
+let currentSource;
+let switchingSource;
+let viewerTools;
+let wakeDeviceId;
 let mediaStream;
 let peerConnection;
 let videoSender;
@@ -72,6 +91,44 @@ initialize();
 async function initialize() {
   const { password, ...hostSettings } = await window.reflexHost.getSettings();
   settings = hostSettings;
+  settings.wakeTargets ??= {};
+  chosenSource = settings.captureDisplaySourceId || '';
+  captureStatus.textContent = '默认共享主显示器。';
+  for (const [key, checkbox] of Object.entries(toolOptions)) {
+    checkbox.checked = settings[{ clipboard: 'allowClipboard', files: 'allowFiles', remoteDisplays: 'allowRemoteDisplays' }[key]] === true;
+    checkbox.addEventListener('change', updateToolOptions);
+  }
+  document.querySelector('#capture-open').addEventListener('click', openCaptureDialog);
+  document.querySelector('#capture-close').addEventListener('click', () => captureDialog.close());
+  document.querySelector('#capture-form').addEventListener('submit', applyCaptureChoice);
+  document.querySelector('#wake-close').addEventListener('click', () => wakeDialog.close());
+  document.querySelector('#wake-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    void saveWakeChoice({ mac: wakeMac.value, broadcast: wakeBroadcast.value });
+  });
+  document.querySelector('#wake-remove').addEventListener('click', () => saveWakeChoice(null));
+  document.querySelector('#discover-servers').addEventListener('click', discoverServers);
+  document.querySelector('#discovered-servers').addEventListener('change', (event) => {
+    if (!event.target.value) return;
+    serverUrlInput.value = event.target.value;
+    passwordInput.value = '';
+    usernameInput.focus();
+  });
+  sendSessionFile.addEventListener('click', async () => {
+    const tools = viewerTools;
+    if (!tools) return;
+    sendSessionFile.disabled = true;
+    try {
+      const file = await window.reflexHost.chooseSessionFile(activeViewerId);
+      if (viewerTools !== tools) return;
+      if (file.message) toolsStatus.textContent = file.message;
+      if (!file.canceled) await tools.sendFile(new File([file.bytes], file.name));
+    } catch {
+      if (viewerTools === tools) toolsStatus.textContent = '无法读取所选文件。';
+    } finally {
+      if (viewerTools === tools) sendSessionFile.disabled = !toolOptions.files.checked;
+    }
+  });
   const platformName = settings.platform === 'linux' ? 'Linux' : 'Windows';
   serverUrlInput.value = settings.serverUrl || 'http://127.0.0.1:4173';
   deviceNameInput.value = settings.deviceName || 'Gaming PC';
@@ -157,7 +214,8 @@ async function refreshLocalServerStatus() {
 }
 
 function updateLocalMode() {
-  document.querySelector('#local-https-fields').hidden = document.querySelector('#local-server-mode').value !== 'https';
+  const secure = document.querySelector('#local-server-mode').value === 'https';
+  document.querySelector('#local-https-fields').hidden = !secure;
 }
 
 function renderLocalServerStatus(status) {
@@ -173,6 +231,7 @@ function renderLocalServerStatus(status) {
   }
   updateLocalMode();
   document.querySelector('#local-registration').checked = status.allowRegistration;
+  document.querySelector('#local-advertise').checked = status.advertise === true;
   document.querySelector('#local-account-fields').hidden = status.initialized;
   for (const input of document.querySelectorAll('#local-account-fields input')) input.required = !status.initialized;
   document.querySelector('#local-server-fields').disabled = status.running || status.busy;
@@ -203,6 +262,7 @@ async function startLocalServer(event) {
     username: document.querySelector('#local-admin-username').value,
     password: password.value,
     allowRegistration: document.querySelector('#local-registration').checked,
+    advertise: document.querySelector('#local-advertise').checked,
     https: document.querySelector('#local-server-mode').value === 'https',
     domain: document.querySelector('#local-server-domain').value,
     certificate: document.querySelector('#local-certificate').value,
@@ -236,6 +296,80 @@ async function stopLocalServer() {
   const result = await window.reflexHost.stopLocalServer().catch(() => ({ ok: false }));
   await refreshLocalServerStatus();
   if (!result.ok) localServerStatus.textContent = '无法停止本机服务器。';
+}
+
+async function discoverServers(event) {
+  const button = event.currentTarget;
+  const select = document.querySelector('#discovered-servers');
+  const status = document.querySelector('#discovery-status');
+  button.disabled = true;
+  status.textContent = '正在搜索…';
+  const servers = await window.reflexHost.discoverServers().catch(() => []);
+  button.disabled = false;
+  select.replaceChildren(new Option('选择服务器', ''), ...servers.map(({ name, url }) => new Option(`${name} · ${url}`, url)));
+  select.hidden = servers.length === 0;
+  status.textContent = servers.length ? '请选择要连接的服务器。' : '未发现正在广播的 Reflex 服务器。';
+}
+
+async function saveWakeChoice(options) {
+  const deviceId = wakeDeviceId;
+  const result = await window.reflexHost.configureWake(deviceId, options).catch(() => ({ ok: false }));
+  if (!result.ok) {
+    document.querySelector('#wake-status').textContent = result.message || '无法保存唤醒设置。';
+    return;
+  }
+  if (result.target) settings.wakeTargets[deviceId] = result.target;
+  else delete settings.wakeTargets[deviceId];
+  if (wakeDialog.open && wakeDeviceId === deviceId) wakeDialog.close();
+  void refreshDeviceList();
+}
+
+async function openCaptureDialog() {
+  captureSelect.replaceChildren();
+  captureDialogStatus.textContent = '正在读取采集来源…';
+  captureDialog.showModal();
+  try {
+    const sources = await window.reflexHost.listDisplaySources();
+    captureSelect.replaceChildren(...sources.map((source) =>
+      new Option(`${source.kind === 'window' ? '窗口' : '显示器'} · ${source.name}`, source.id)));
+    const selection = currentSource?.sourceId || chosenSource;
+    if (sources.some((source) => source.id === selection)) captureSelect.value = selection;
+    captureDialogStatus.textContent = sources.length ? '' : '当前没有可用的采集来源。';
+  } catch {
+    captureDialogStatus.textContent = '无法获取采集来源。';
+  }
+}
+
+async function applyCaptureChoice(event) {
+  event.preventDefault();
+  const sourceId = captureSelect.value;
+  if (!sourceId || switchingSource) return;
+  const button = event.currentTarget.querySelector('button');
+  button.disabled = true;
+  try {
+    const result = activeViewerId
+      ? await switchCapture(sourceId, true)
+      : await window.reflexHost.setCaptureDisplay(sourceId, undefined, true);
+    if (!result.ok) throw new Error('所选来源暂时不可用。');
+    chosenSource = sourceId;
+    captureStatus.textContent = captureSelect.selectedOptions[0]?.textContent || '采集来源已更新。';
+    captureDialog.close();
+  } catch (error) {
+    captureDialogStatus.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function updateToolOptions() {
+  const options = Object.fromEntries(Object.entries(toolOptions).map(([key, field]) => [key, field.checked]));
+  try {
+    await window.reflexHost.setSessionTools(options);
+    sendSessionFile.disabled = !viewerTools || !options.files;
+    await viewerTools?.announce();
+  } catch {
+    toolsStatus.textContent = '无法保存会话工具设置。';
+  }
 }
 
 async function selectServerFile(button) {
@@ -321,6 +455,35 @@ async function refreshDeviceList() {
     details.textContent = platform + ' · ' + presence + label;
     body.append(name, details);
     row.append(status, body);
+    if (device.id !== settings.deviceId) {
+      const wake = document.createElement('button');
+      wake.type = 'button';
+      wake.className = 'sidebar-connect';
+      wake.textContent = '设置';
+      wake.setAttribute('aria-label', `设置 ${device.name} 的网络唤醒`);
+      wake.addEventListener('click', () => {
+        wakeDeviceId = device.id;
+        const target = Object.hasOwn(settings.wakeTargets, device.id) && settings.wakeTargets[device.id];
+        wakeMac.value = target?.mac || '';
+        wakeBroadcast.value = target?.broadcast || '255.255.255.255';
+        document.querySelector('#wake-status').textContent = device.name;
+        wakeDialog.showModal();
+      });
+      if (device.status === 'offline' && Object.hasOwn(settings.wakeTargets, device.id)) {
+        const send = document.createElement('button');
+        send.type = 'button';
+        send.className = 'sidebar-connect';
+        send.textContent = '唤醒';
+        send.setAttribute('aria-label', `唤醒 ${device.name}`);
+        send.addEventListener('click', async () => {
+          const result = await window.reflexHost.wakeDevice(device.id).catch(() => ({ ok: false }));
+          sidebarViewerError.textContent = result.ok ? '已发送唤醒包，等待设备上线。' : result.message || '无法发送唤醒包。';
+          sidebarViewerError.hidden = false;
+        });
+        row.append(send);
+      }
+      row.append(wake);
+    }
     if (device.id !== settings.deviceId && device.status === 'online') {
       const connect = document.createElement('button');
       connect.type = 'button';
@@ -492,18 +655,15 @@ function removeViewerRequest(viewerId) {
   requestEmpty.hidden = pendingRequests.size !== 0;
 }
 
-async function startPublishing(viewerId, iceServers) {
-  window.reflexHost.debugLog(`Viewer ${viewerId} entered desktop publish.`);
-  if (activeViewerId !== viewerId) return;
-  closePeerConnection();
+async function openDesktopStream(source, withAudio) {
   const [, qualityHeight, qualityFrameRate] = qualitySelect.value.match(/(\d+)p(\d+)/);
   const height = Number(qualityHeight);
   const width = Math.round(height * 16 / 9);
   const frameRate = Number(qualityFrameRate);
-  const { sourceId, displaySize } = await window.reflexHost.getDisplaySource();
+  const { sourceId, displaySize } = source;
   const portrait = displaySize && displaySize.height > displaySize.width;
   window.reflexHost.debugLog(`Desktop capture source selected.`);
-  const audio = audioToggle.checked
+  const audio = withAudio
     ? { mandatory: { chromeMediaSource: 'desktop' } }
     : false;
   const constraints = {
@@ -523,14 +683,14 @@ async function startPublishing(viewerId, iceServers) {
     stream = await navigator.mediaDevices.getUserMedia(constraints);
   } catch (error) {
     window.reflexHost.debugLog(`Desktop capture failed with system audio. ${JSON.stringify({ name: error?.name, message: error?.message, constraint: error?.constraint })}`);
-    if (settings.platform !== 'linux') throw error;
+    if (settings.platform !== 'linux' && !audio) throw error;
     if (audio) window.reflexHost.debugLog(`Linux desktop audio capture is unavailable. ${error?.message || ''}`);
-    const linuxFrameRate = Math.min(frameRate, 30);
+    const fallbackFrameRate = settings.platform === 'linux' ? Math.min(frameRate, 30) : frameRate;
     const linuxVideoConstraints = {
       ...constraints.video,
       mandatory: {
         ...constraints.video.mandatory,
-        maxFrameRate: linuxFrameRate
+        maxFrameRate: fallbackFrameRate
       }
     };
     try {
@@ -543,26 +703,32 @@ async function startPublishing(viewerId, iceServers) {
       window.reflexHost.debugLog(`Linux desktop video capture failed. ${JSON.stringify({ name: videoError?.name, message: videoError?.message, constraint: videoError?.constraint })}`);
       throw videoError;
     }
-    audioToggle.checked = false;
-    previewMessage.textContent = `当前为视频串流，帧率上限为 ${linuxFrameRate} FPS。`;
+    if (audio) previewMessage.textContent = `当前为视频串流，帧率上限为 ${fallbackFrameRate} FPS。`;
   }
+  return stream;
+}
+
+async function startPublishing(viewerId, iceServers) {
+  window.reflexHost.debugLog(`Viewer ${viewerId} entered desktop publish.`);
+  if (activeViewerId !== viewerId) return;
+  closePeerConnection();
+  const source = await window.reflexHost.getDisplaySource(chosenSource);
+  const stream = await openDesktopStream(source, audioToggle.checked && source.kind !== 'window');
   window.reflexHost.debugLog(`Desktop capture opened with ${stream.getTracks().length} track(s).`);
-  if (activeViewerId !== viewerId) {
+  const selection = activeViewerId === viewerId && await window.reflexHost.setCaptureDisplay(source.sourceId, viewerId, false);
+  if (activeViewerId !== viewerId || !selection?.ok) {
     for (const track of stream.getTracks()) track.stop();
+    if (activeViewerId === viewerId) throw new Error('无法确认所选采集来源。');
     return;
   }
+  currentSource = { ...source, controllable: selection.controllable };
   mediaStream = stream;
-  for (const track of mediaStream.getTracks()) {
-    track.addEventListener('ended', () => {
-      if (activeViewerId === viewerId) endActiveViewer('桌面采集已停止。');
-    }, { once: true });
-  }
+  monitorCapture(stream.getVideoTracks()[0], viewerId);
   hostPreview.srcObject = mediaStream;
   hostPreview.play().catch(() => {});
-  hostPreview.addEventListener('loadedmetadata', () => {
-    if (mediaStream !== stream) return;
+  hostPreview.onresize = () => {
     document.querySelector('#host-resolution').textContent = `${hostPreview.videoWidth}×${hostPreview.videoHeight}`;
-  }, { once: true });
+  };
   document.querySelector('.preview-card').classList.add('has-video');
   previewStatus.textContent = '正在串流';
   previewDot.classList.add('online');
@@ -574,8 +740,13 @@ async function startPublishing(viewerId, iceServers) {
       bindQualityControl(event.channel, connection);
       return;
     }
+    if (event.channel.label === 'reflex-session-tools') {
+      bindViewerTools(event.channel, connection, viewerId);
+      return;
+    }
     if (!['reflex-input-motion', 'reflex-input-actions'].includes(event.channel.label)) return;
     event.channel.onmessage = (message) => {
+      if (peerConnection !== connection || !currentSource?.controllable || typeof message.data !== 'string' || message.data.length > 2048) return;
       try { window.reflexHost.injectInput({ ...JSON.parse(message.data), viewerId }); } catch {}
     };
   });
@@ -591,15 +762,15 @@ async function startPublishing(viewerId, iceServers) {
     if (peerConnection !== connection) return;
     if (connection.connectionState === 'connected') {
       previewTitle.textContent = '桌面正在串流';
-      previewMessage.textContent = '观看者已连接，可以控制这台主机。';
+      previewMessage.textContent = currentSource?.controllable ? '观看者已连接，可以控制这台主机。' : '观看者已连接，当前采集来源仅观看。';
     }
     if (['failed', 'closed'].includes(connection.connectionState)) {
-      endActiveViewer('媒体链路已断开。');
+      endActiveViewer('媒体链路已断开。', true, true);
       return;
     }
     if (connection.connectionState === 'disconnected') {
       setTimeout(() => {
-        if (peerConnection === connection && connection.connectionState === 'disconnected') endActiveViewer('媒体链路已断开。');
+        if (peerConnection === connection && connection.connectionState === 'disconnected') endActiveViewer('媒体链路已断开。', true, true);
       }, 5000);
     }
   });
@@ -616,6 +787,120 @@ async function startPublishing(viewerId, iceServers) {
       }
     }
   }, 1200);
+}
+
+function monitorCapture(track, viewerId) {
+  track.addEventListener('ended', () => {
+    if (activeViewerId !== viewerId || mediaStream?.getVideoTracks()[0] !== track) return;
+    if (chosenSource === currentSource?.sourceId && currentSource.kind === 'window') chosenSource = '';
+    endActiveViewer('桌面采集已停止。');
+  }, { once: true });
+}
+
+async function switchCapture(sourceId, persist) {
+  const connection = peerConnection;
+  const sender = videoSender;
+  const viewerId = activeViewerId;
+  const previous = sender?.track;
+  if (!connection || !previous || switchingSource) return { ok: false };
+  const operation = {};
+  switchingSource = operation;
+  const stillActive = () => peerConnection === connection && activeViewerId === viewerId && videoSender === sender;
+  let nextTrack;
+  try {
+    const source = await window.reflexHost.getDisplaySource(sourceId);
+    if (!persist && (source.kind !== 'screen' || !toolOptions.remoteDisplays.checked || currentSource?.kind !== 'screen')) return { ok: false };
+    const next = await openDesktopStream(source, false);
+    [nextTrack] = next.getVideoTracks();
+    if (!nextTrack || !stillActive() || (!persist && !toolOptions.remoteDisplays.checked)) return { ok: false };
+    nextTrack.contentHint = videoPriority.value;
+    await sender.replaceTrack(nextTrack);
+    if (!stillActive()) return { ok: false };
+    const mapped = await window.reflexHost.setCaptureDisplay(sourceId, viewerId, persist);
+    if (!stillActive()) return { ok: false };
+    if (!mapped.ok) throw new Error('无法确认所选采集来源。');
+    currentSource = { ...source, controllable: mapped.controllable };
+    mediaStream.removeTrack(previous);
+    mediaStream.addTrack(nextTrack);
+    for (const audio of mediaStream.getAudioTracks()) audio.enabled = source.kind === 'screen' && audioToggle.checked;
+    hostPreview.srcObject = mediaStream;
+    previous.stop();
+    monitorCapture(nextTrack, viewerId);
+    nextTrack = undefined;
+    previewMessage.textContent = mapped.controllable ? '观看者已连接，可以控制这台主机。' : '当前采集来源仅观看。';
+    await applyEncoderSettings();
+    await viewerTools?.announce();
+    return { ok: true };
+  } catch {
+    if (stillActive() && sender.track === nextTrack) {
+      await sender.replaceTrack(previous).catch(() => endActiveViewer('无法恢复采集来源。'));
+    }
+    return { ok: false };
+  } finally {
+    nextTrack?.stop();
+    if (switchingSource === operation) switchingSource = undefined;
+  }
+}
+
+function bindViewerTools(channel, connection, viewerId) {
+  if (viewerTools || typeof window.bindSessionFiles !== 'function') {
+    channel.close();
+    return;
+  }
+  const isCurrent = () => viewerTools === tools && peerConnection === connection && activeViewerId === viewerId && channel.readyState === 'open';
+  let announceRevision = 0;
+  const tools = window.bindSessionFiles(channel, {
+    isEnabled: () => isCurrent() && toolOptions.files.checked,
+    onStatus: (status) => { if (isCurrent()) toolsStatus.textContent = status; },
+    onFile: async (name, blob) => {
+      if (!isCurrent()) return false;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const result = await window.reflexHost.saveReceivedFile(viewerId, name, bytes);
+      if (isCurrent()) toolsStatus.textContent = result.ok ? '文件已保存。' : '文件未保存。';
+      return result.ok;
+    },
+    onMessage: async (message) => {
+      if (!isCurrent()) return;
+      if (message?.type === 'tools:get') {
+        await tools.announce();
+      } else if (message?.type === 'capture:set' && typeof message.sourceId === 'string' && toolOptions.remoteDisplays.checked &&
+          currentSource?.kind === 'screen' && tools.remoteSources.has(message.sourceId)) {
+        const result = await switchCapture(message.sourceId, false);
+        if (isCurrent()) tools.send({ type: 'tools:status', text: result.ok ? '已切换显示器。' : '无法切换显示器。' });
+      } else if (message?.type === 'clipboard:get' && toolOptions.clipboard.checked) {
+        const result = await window.reflexHost.readClipboard(viewerId);
+        if (isCurrent() && result.ok) tools.send({ type: 'clipboard:text', text: result.text });
+      } else if (message?.type === 'clipboard:set' && toolOptions.clipboard.checked) {
+        const result = await window.reflexHost.writeClipboard(viewerId, message.text);
+        if (isCurrent()) tools.send({ type: 'tools:status', text: result.ok ? '已写入主机剪贴板。' : '无法写入主机剪贴板。' });
+      }
+    }
+  });
+  tools.remoteSources = new Set();
+  tools.announce = async () => {
+    if (!isCurrent()) return;
+    const revision = ++announceRevision;
+    tools.send({ type: 'tools:ready', clipboard: toolOptions.clipboard.checked, files: toolOptions.files.checked });
+    const sources = toolOptions.remoteDisplays.checked && currentSource?.kind === 'screen'
+      ? (await window.reflexHost.listDisplaySources().catch(() => [])).filter((source) => source.kind === 'screen')
+      : [];
+    if (!isCurrent() || revision !== announceRevision) return;
+    tools.remoteSources = new Set(sources.map((source) => source.id));
+    tools.send({ type: 'capture:list', sources, selected: currentSource?.sourceId, controllable: currentSource?.controllable });
+  };
+  viewerTools = tools;
+  const ready = () => {
+    if (!isCurrent()) return;
+    sendSessionFile.disabled = !toolOptions.files.checked;
+    void tools.announce();
+  };
+  channel.addEventListener('open', ready, { once: true });
+  channel.addEventListener('close', () => {
+    if (viewerTools !== tools) return;
+    viewerTools = undefined;
+    sendSessionFile.disabled = true;
+  });
+  ready();
 }
 
 async function handleSignal(viewerId, payload) {
@@ -720,10 +1005,10 @@ function applyEncoderSettings(requestedQuality) {
   return encoderQueue;
 }
 
-function endActiveViewer(message, notify = true) {
+function endActiveViewer(message, notify = true, interrupted = false) {
   window.reflexHost.debugLog(`Viewer session ended. ${message}`);
   const viewerId = activeViewerId;
-  if (notify && viewerId) window.reflexHost.endViewer(viewerId);
+  if (notify && viewerId) window.reflexHost.endViewer(viewerId, interrupted);
   activeViewerId = undefined;
   closePeerConnection();
   stopButton.hidden = true;
@@ -744,8 +1029,15 @@ function closePeerConnection() {
   viewerQuality = undefined;
   encoderQueue = Promise.resolve();
   encoderStatus.hidden = true;
-  peerConnection?.close();
+  const previousConnection = peerConnection;
   peerConnection = undefined;
+  viewerTools = undefined;
+  currentSource = undefined;
+  switchingSource = undefined;
+  sendSessionFile.disabled = true;
+  toolsStatus.textContent = '';
+  hostPreview.onresize = null;
+  previousConnection?.close();
   for (const track of mediaStream?.getTracks() ?? []) track.stop();
   mediaStream = undefined;
   hostPreview.srcObject = null;

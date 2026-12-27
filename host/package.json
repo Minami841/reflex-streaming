@@ -1,6 +1,6 @@
 {
   "name": "reflex-desktop-host",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "Reflex remote desktop streaming for Windows and Linux",
   "author": "Reflex",
@@ -18,25 +18,76 @@
     "electron-builder": "26.18.0"
   },
   "dependencies": {
+    "bonjour-service": "1.3.0",
     "ws": "^8.18.3"
   },
   "build": {
     "appId": "com.reflex.streaming.host",
     "productName": "Reflex",
-    "directories": { "output": "../release" },
+    "directories": {
+      "output": "../release"
+    },
     "artifactName": "Reflex-${version}-${os}-${arch}.${ext}",
-    "files": ["*.cjs", "index.html", "renderer.js", "renderer.css", "fonts/**"],
+    "extraMetadata": {
+      "main": "host/main.cjs"
+    },
+    "files": [
+      "package.json",
+      {
+        "from": ".",
+        "to": "host",
+        "filter": ["*.cjs", "index.html", "renderer.js", "renderer.css", "fonts/**"]
+      },
+      {
+        "from": "../public",
+        "to": "public",
+        "filter": ["session-file.js"]
+      }
+    ],
     "extraResources": [
-      { "from": "input-helper.ps1" },
-      { "from": "server-worker.cjs", "to": "server-runtime/server-worker.cjs" },
-      { "from": "../scripts/install-server.sh", "to": "install-server.sh" },
-      { "from": "../server.mjs", "to": "server-runtime/server.mjs" },
-      { "from": "../public", "to": "server-runtime/public" },
-      { "from": "node_modules/ws", "to": "server-runtime/node_modules/ws" }
+      {
+        "from": "input-helper.ps1"
+      },
+      {
+        "from": "gamepad-linux.py"
+      },
+      {
+        "from": "server-worker.cjs",
+        "to": "server-runtime/server-worker.cjs"
+      },
+      {
+        "from": "../scripts/install-server.sh",
+        "to": "install-server.sh"
+      },
+      {
+        "from": "../server.mjs",
+        "to": "server-runtime/server.mjs"
+      },
+      {
+        "from": "../public",
+        "to": "server-runtime/public"
+      },
+      {
+        "from": "node_modules/ws",
+        "to": "server-runtime/node_modules/ws"
+      }
     ],
     "npmRebuild": false,
-    "win": { "target": ["nsis"], "signAndEditExecutable": false },
-    "nsis": { "oneClick": false, "perMachine": false },
-    "linux": { "target": ["dir"], "category": "Network" }
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false
+    },
+    "linux": {
+      "target": [
+        "dir"
+      ],
+      "category": "Network"
+    }
   }
 }

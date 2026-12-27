@@ -507,7 +507,7 @@ function handleMessage(socket, peer, message) {
       send(socket, { type: 'session:error', code: 'viewer_unavailable', message: 'That viewer is no longer connected.' });
       return;
     }
-    send(target.socket, { type: 'session:ended', reason: 'host_ended' });
+    send(target.socket, { type: 'session:ended', reason: message.interrupted === true ? 'host_disconnected' : 'host_ended' });
     send(socket, { type: 'viewer:left', viewerId: target.peer.id });
     device.viewerId = null;
     target.peer.role = null;

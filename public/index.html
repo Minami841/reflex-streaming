@@ -89,6 +89,7 @@
                 <div class="live-chip"><span></span>实时画面</div>
                 <div class="stage-controls">
                   <button class="icon-button quality-button" id="quality-button" type="button" aria-haspopup="dialog">串流画质</button>
+                  <button class="icon-button quality-button" id="session-tools-button" type="button" aria-haspopup="dialog">串流工具</button>
                   <button class="icon-button" id="fullscreen-button" aria-label="全屏" title="全屏"><svg viewBox="0 0 24 24"><path d="M8 4H4v4M16 4h4v4M20 16v4h-4M4 16v4h4"/></svg></button>
                 </div>
               </div>
@@ -98,6 +99,11 @@
                   <form method="dialog"><button class="icon-button" aria-label="关闭画质设置">×</button></form>
                 </div>
                 <form id="quality-form">
+                  <div class="preset-row" aria-label="画质预设">
+                    <button type="button" class="device-connect" data-preset="720,60,6">低延迟</button>
+                    <button type="button" class="device-connect" data-preset="1080,30,10">均衡</button>
+                    <button type="button" class="device-connect" data-preset="480,24,3">省流量</button>
+                  </div>
                   <div class="quality-fields">
                     <label>分辨率上限
                       <select name="height"><option value="0">主机默认</option><option value="1080">1080p</option><option value="720">720p</option><option value="480">480p</option></select>
@@ -113,6 +119,26 @@
                   <p class="quality-status" id="quality-status" role="status"></p>
                   <button class="device-connect quality-apply" id="quality-apply" type="submit">应用</button>
                 </form>
+              </dialog>
+              <dialog class="viewer-dialog" id="session-tools" aria-labelledby="session-tools-heading">
+                <div class="dialog-header">
+                  <h2 id="session-tools-heading">串流工具</h2>
+                  <form method="dialog"><button class="icon-button" aria-label="关闭串流工具">×</button></form>
+                </div>
+                <h3>连接诊断</h3>
+                <p id="stream-diagnostics" class="diagnostic-text" role="status">连接后显示网络与解码数据。</p>
+                <h3>采集来源</h3>
+                <label class="tool-field">显示器<select id="remote-source" disabled></select></label>
+                <button type="button" class="device-connect" id="switch-source" disabled>切换来源</button>
+                <h3>剪贴板与文件</h3>
+                <label class="tool-field">剪贴板文本<textarea id="remote-clipboard" rows="3" maxlength="16000"></textarea></label>
+                <div class="preset-row">
+                  <button type="button" class="device-connect" id="clipboard-send" disabled>发送到主机</button>
+                  <button type="button" class="device-connect" id="clipboard-get" disabled>从主机读取</button>
+                </div>
+                <label class="tool-field">发送文件（最多 16 MiB）<input id="viewer-file" type="file" disabled></label>
+                <p class="quality-status" id="session-tools-status" role="status"></p>
+                <a id="incoming-file" class="device-connect" hidden>下载主机文件</a>
               </dialog>
               <div class="stream-empty" id="stream-empty">
                 <div class="empty-visual">
@@ -187,6 +213,7 @@
         <dd>先确认主机在线。外网设备无法直连时，确认服务器的 TURN 中继可达。画面下方会显示当前连接路径和往返延迟。</dd>
       </dl>
     </dialog>
+    <script src="/session-file.js"></script>
     <script type="module" src="/app.js"></script>
   </body>
 </html>

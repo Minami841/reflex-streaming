@@ -20,6 +20,9 @@
         <button class="server-open-button" id="server-manager-open" type="button">配置服务器</button>
         <label for="server-url">服务器地址</label>
         <input id="server-url" name="server-url" type="url" autocomplete="url" value="http://127.0.0.1:4173" required />
+        <button class="server-secondary-button" id="discover-servers" type="button">搜索局域网服务器</button>
+        <select id="discovered-servers" aria-label="局域网服务器" hidden></select>
+        <small id="discovery-status" role="status"></small>
         <label for="device-name">设备名称</label>
         <input id="device-name" name="device-name" type="text" maxlength="48" autocomplete="off" required />
         <label for="username">账号</label>
@@ -96,6 +99,13 @@
               <label class="quality-control" for="bitrate-limit"><span><strong>视频码率上限</strong><span>串流中也可以调整</span></span><select id="bitrate-limit"><option value="auto">自动</option><option value="3">3 Mbps</option><option value="6">6 Mbps</option><option value="10">10 Mbps</option><option value="16">16 Mbps</option><option value="25">25 Mbps</option></select></label>
               <p class="form-error" id="encoder-status" role="status" hidden></p>
               <label class="audio-toggle"><span class="toggle-copy"><strong>桌面声音</strong><span id="audio-description">共享系统音频</span></span><input id="audio-toggle" type="checkbox" checked /><span class="toggle-track"></span></label>
+              <div class="quality-control"><div><strong>采集来源</strong><span>窗口共享仅观看</span></div><button class="server-secondary-button" id="capture-open" type="button">选择</button></div>
+              <p class="server-help" id="capture-status" role="status"></p>
+              <label class="server-check-label"><input id="allow-displays" type="checkbox" /><span>允许观看者切换显示器</span></label>
+              <label class="server-check-label"><input id="allow-clipboard" type="checkbox" /><span>允许观看者读写文本剪贴板</span></label>
+              <label class="server-check-label"><input id="allow-files" type="checkbox" /><span>允许双向文件传输</span></label>
+              <button class="server-secondary-button" id="send-session-file" type="button" disabled>向观看者发送文件</button>
+              <p class="server-help" id="host-tools-status" role="status"></p>
             </article>
           </section>
           <footer class="page-footer"><span id="host-platform-footer">REFLEX WINDOWS HOST · P0</span><span>屏幕采集 · 硬件编码 · 安全批准</span></footer>
@@ -132,6 +142,7 @@
             <p class="server-help server-span-two">域名需解析到本机的公网地址。放行所选 TCP 端口，经过路由器时配置端口转发。外网设备无法直连时，需要可达的 TURN 服务。</p>
           </div>
           <label class="server-check-label"><input id="local-registration" type="checkbox" /><span>允许注册账号</span></label>
+          <label class="server-check-label" id="local-advertise-field"><input id="local-advertise" type="checkbox" /><span>在局域网广播此服务器</span></label>
           </fieldset>
           <div class="server-button-row"><button id="local-server-start" class="server-primary-button" type="submit">启动本机服务器</button><button id="local-server-stop" class="server-secondary-button" type="button">停止服务器</button></div>
         </form>
@@ -161,6 +172,25 @@
         <pre class="server-deploy-output" id="vps-deploy-output" aria-live="polite"></pre>
       </section>
     </dialog>
+    <dialog class="server-manager-dialog" id="capture-dialog">
+      <header class="server-manager-header"><h1>选择采集来源</h1><button class="server-close-button" id="capture-close" type="button" aria-label="关闭采集来源">×</button></header>
+      <form class="server-form-grid" id="capture-form">
+        <label class="server-span-two">显示器或窗口<select id="capture-source"></select></label>
+        <button class="server-primary-button" type="submit">应用采集来源</button>
+      </form>
+      <p class="server-help" id="capture-dialog-status" role="status"></p>
+    </dialog>
+    <dialog class="server-manager-dialog" id="wake-dialog">
+      <header class="server-manager-header"><h1>网络唤醒</h1><button class="server-close-button" id="wake-close" type="button" aria-label="关闭网络唤醒">×</button></header>
+      <form class="server-form-grid" id="wake-form">
+        <label>设备 MAC 地址<input id="wake-mac" placeholder="AA:BB:CC:DD:EE:FF" required /></label>
+        <label>IPv4 广播地址<input id="wake-broadcast" value="255.255.255.255" required /></label>
+        <button class="server-primary-button" type="submit">保存</button>
+        <button class="server-secondary-button" id="wake-remove" type="button">移除配置</button>
+      </form>
+      <p class="server-help" id="wake-status" role="status"></p>
+    </dialog>
+    <script src="../public/session-file.js"></script>
     <script src="renderer.js"></script>
   </body>
 </html>

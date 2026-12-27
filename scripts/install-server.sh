@@ -70,6 +70,9 @@ download_file server.mjs
 download_file .env.example
 download_file public/app.js
 download_file public/index.html
+if grep -Fq 'session-file.js' "$install_dir/public/index.html"; then
+    download_file public/session-file.js
+fi
 download_file public/styles.css
 download_file scripts/start-turn.sh
 

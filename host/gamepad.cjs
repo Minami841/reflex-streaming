@@ -5,13 +5,13 @@ const gamepadButtons = [
   'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'
 ];
 
-function createInputRouter(write) {
+function createInputRouter(write, writeGamepad = () => false) {
   const keyboardKeys = new Set();
   let controllerKeys = new Set();
 
   return (input) => {
     if (input.type === 'gamepad-state') {
-      const nextKeys = keysForGamepad(input);
+      const nextKeys = writeGamepad(normalizeGamepad(input)) ? new Set() : keysForGamepad(input);
       for (const code of controllerKeys) {
         if (!nextKeys.has(code) && !keyboardKeys.has(code)) write({ type: 'key', phase: 'up', code });
       }
@@ -44,10 +44,21 @@ function keysForGamepad({ axes, buttons }) {
   }
   if (Array.isArray(buttons)) {
     gamepadButtons.forEach((code, index) => {
-      if (buttons[index] === 1 || buttons[index] === true) keys.add(code);
+      if (buttons[index] === true || (typeof buttons[index] === 'number' && buttons[index] >= 0.5)) keys.add(code);
     });
   }
   return keys;
+}
+
+function normalizeGamepad({ axes, buttons }) {
+  const bounded = (value, min) => typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(min, Math.min(1, value))
+    : Number(value === true);
+  return {
+    type: 'gamepad-state',
+    axes: Array.from({ length: 4 }, (_, index) => bounded(axes?.[index], -1)),
+    buttons: Array.from({ length: 17 }, (_, index) => bounded(buttons?.[index], 0))
+  };
 }
 
 module.exports = { createInputRouter };

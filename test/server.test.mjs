@@ -180,7 +180,7 @@ test('desktop hosts use the shared approval protocol and target each input sessi
   assert.match(hostRenderer, /\['reflex-input-motion', 'reflex-input-actions'\]\.includes\(event\.channel\.label\)/);
   assert.match(hostRenderer, /payload\.kind === 'offer'[\s\S]*setRemoteDescription\(payload\.sdp\)[\s\S]*createAnswer\(\)[\s\S]*kind: 'answer'/);
   assert.doesNotMatch(hostRenderer, /connection\.createOffer\(/);
-  assert.match(preload, /getDisplaySource: \(\) => ipcRenderer\.invoke\('host:get-display-source'\)/);
+  assert.match(preload, /getDisplaySource: \(sourceId\) => ipcRenderer\.invoke\('host:get-display-source', sourceId\)/);
   assert.match(windowsInputHelper, /SendInput/);
   assert.match(windowsInputHelper, /MOUSEEVENTF_WHEEL/);
   assert.match(linuxInputHelper, /spawnSync\('xdotool'/);
@@ -199,6 +199,26 @@ test('maps gamepad controls to keys and releases them without interrupting keybo
   route({ type: 'key', phase: 'up', code: 'KeyA' });
   assert.deepEqual(events.map(({ code, phase }) => [code, phase]), [
     ['KeyA', 'down'], ['KeyJ', 'down'], ['KeyJ', 'up'], ['KeyA', 'up']
+  ]);
+});
+
+test('preserves analog gamepad values and releases mapped keys when native forwarding starts', () => {
+  const events = [];
+  const reports = [];
+  let native = false;
+  const route = inputRouter.createInputRouter((event) => events.push(event), (report) => {
+    reports.push(report);
+    return native;
+  });
+  const input = { type: 'gamepad-state', axes: [-.75, 0, .4, 2], buttons: [true, 0, 0, 0, 0, 0, .8] };
+  route(input);
+  native = true;
+  route(input);
+  assert.deepEqual(reports[1].axes, [-.75, 0, .4, 1]);
+  assert.equal(reports[1].buttons[6], .8);
+  assert.deepEqual(events.map(({ code, phase }) => [code, phase]), [
+    ['KeyA', 'down'], ['KeyJ', 'down'], ['ShiftLeft', 'down'],
+    ['KeyA', 'up'], ['KeyJ', 'up'], ['ShiftLeft', 'up']
   ]);
 });
 

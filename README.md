@@ -65,7 +65,7 @@ Replace the URL with `http://[::1]:4173` or your VM's address to test that path.
 
 ## Windows Host desktop streaming
 
-The Windows desktop host is in `host/`. It captures the primary display, requests Chromium WebRTC hardware encoding when available, and starts an in-memory PowerShell input helper when a viewer joins. The login cookie is kept in memory. The device ID and connection preferences are saved locally, and the password is encrypted using the OS credential store.
+The Windows desktop host is in `host/`. It captures the selected display or window, requests Chromium WebRTC hardware encoding when available, and starts an in-memory PowerShell input helper for display sharing. The login cookie is kept in memory. The device ID and connection preferences are saved locally, and the password is encrypted using the OS credential store.
 
 1. Keep the local Reflex server running with `scripts/start-reflex-local.ps1`, or start another server with the account you plan to use.
 2. Start the Windows host in another PowerShell window.
@@ -80,7 +80,7 @@ pnpm start
 4. Sign in to Reflex on a second Windows or Linux computer. Click **连接** beside the first computer in the sidebar to open its remote desktop. The second computer stays online as a host while you watch. The web and Android receivers can also select the first computer.
 5. Connections on the same account start directly. For a different account, choose **允许** on the publishing computer. Click the video to focus keyboard and mouse controls.
 
-Closing the Host application disconnects the device. The input helper supports keyboard, pointer buttons, relative pointer movement and wheel input. Standard gamepads in the web and desktop viewers map the left stick to WASD and the face buttons to J/K/U/I. D-pad, shoulder, trigger and menu buttons also map to keyboard keys. Android physical controls use keyboard mappings too. Games that require a native Xbox controller need a separate virtual-controller integration.
+Closing the Host application disconnects the device. The input helper supports keyboard, pointer buttons, relative pointer movement and wheel input. Web, desktop, and Android viewers can send standard gamepad reports including dual sticks and analog triggers. The host can expose a virtual Xbox 360 controller through ViGEmBus on Windows or uinput on Linux. Keyboard mapping is used when the virtual controller is unavailable. [Windows and Linux setup](README.zh-CN.md#低延迟与手柄)
 
 The server configuration dialog in the desktop client can start a dual-stack Reflex server. Use LAN HTTP for local access, or select public HTTPS and supply a domain, a trusted PEM certificate chain, and its private key. Open or forward the configured TCP port. Configure an external TURN server and shared secret if peers need a relay. The local server runs while the desktop client is open.
 
@@ -107,7 +107,9 @@ Open **串流画质** in the web receiver to set resolution, frame-rate, and vid
 
 On Windows and Linux hosts, open **串流质量** to choose **帧率优先** (default) or **分辨率优先**. The setting tells WebRTC what to preserve when it needs to reduce video quality. Leave **视频码率上限** on **自动** to let WebRTC select its rate, or set a ceiling between 3 and 25 Mbps. Both settings can be changed during a stream. Changing the capture resolution and frame-rate preset requires reconnecting.
 
-The web and desktop viewers show received video bitrate, resolution, frame rate, and network round-trip time. On Android, tap **统计** in fullscreen to show these values. The path indicator shows **直连** when neither endpoint uses a TURN relay, or **TURN 中继** when either endpoint does. RTT measures network round-trip time.
+The viewers save quality per device and provide low latency, balanced, and bandwidth-saving presets. Open **串流工具** in a web or desktop viewer, or **统计** on Android, for path, protocol, RTT, jitter, loss, and decode statistics. Sessions retry up to four times after a connection interruption.
+
+The host can switch capture sources during a stream. Window capture is view-only. The host can enable remote monitor selection, clipboard exchange, and file transfers of up to 16 MiB. Desktop and Android clients can look for advertised Reflex LAN servers and send Wake-on-LAN packets to configured devices. [Session tools and Wake-on-LAN](README.zh-CN.md#串流工具与网络唤醒)
 
 ## Accounts and device directory
 

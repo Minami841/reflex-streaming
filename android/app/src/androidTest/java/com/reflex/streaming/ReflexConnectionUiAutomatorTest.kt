@@ -4,9 +4,11 @@ import android.content.Intent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
+import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -14,6 +16,11 @@ import java.util.regex.Pattern
 
 @RunWith(AndroidJUnit4::class)
 class ReflexConnectionUiAutomatorTest {
+    @After
+    fun restoreRotation() {
+        UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).unfreezeRotation()
+    }
+
     @Test
     fun signsInSelectsDesktopHostAndReceivesWebRtcStream() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -24,6 +31,7 @@ class ReflexConnectionUiAutomatorTest {
         val hostName = arguments.getString("hostName") ?: error("Pass hostName to the instrumentation test.")
         val device = UiDevice.getInstance(instrumentation)
 
+        device.setOrientationNatural()
         device.pressHome()
         val launchIntent = instrumentation.targetContext.packageManager
             .getLaunchIntentForPackage("com.reflex.streaming")
@@ -68,6 +76,30 @@ class ReflexConnectionUiAutomatorTest {
             ?: error("The control for closing fullscreen stats did not appear.")
         hideStats.click()
         assertTrue("The stats panel did not close.", device.wait(Until.gone(videoMetrics), 5_000))
+        if (arguments.getString("testTools") == "true") {
+            device.wait(Until.findObject(By.text("工具")), 5_000)?.click()
+            assertTrue("The session tools dialog did not open.", device.wait(Until.hasObject(By.text("串流工具")), 5_000))
+            device.findObject(By.text("低延迟")).click()
+            assertTrue("The host did not confirm the Android quality setting.", device.wait(Until.hasObject(By.text("画质上限已应用。")), 10_000))
+            fun scrollTools(direction: Direction) {
+                val scroll = device.findObject(By.scrollable(true)) ?: error("The tools dialog did not expose a scroll area.")
+                scroll.scroll(direction, .5f)
+                device.waitForIdle()
+            }
+            val clipboardButton = device.findObject(By.text("读取主机")) ?: run {
+                repeat(4) {
+                    if (!device.hasObject(By.text("读取主机"))) scrollTools(Direction.DOWN)
+                }
+                device.findObject(By.text("读取主机")) ?: error(
+                    "The clipboard control did not appear. Visible labels: " +
+                        device.findObjects(By.clazz("android.widget.TextView")).mapNotNull { it.text }
+                )
+            }
+            clipboardButton.click()
+            if (!device.hasObject(By.textContains("Reflex Android fixture"))) scrollTools(Direction.UP)
+            assertTrue("The clipboard value did not arrive over WebRTC.", device.wait(Until.hasObject(By.textContains("Reflex Android fixture")), 5_000))
+            device.findObject(By.text("完成")).click()
+        }
     }
 
     private fun waitForFields(device: UiDevice, timeoutMs: Long): List<UiObject2> {

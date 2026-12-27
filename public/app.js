@@ -28,12 +28,24 @@ const qualityStatus = document.querySelector('#quality-status');
 const qualityApply = document.querySelector('#quality-apply');
 const guideDialog = document.querySelector('#guide');
 const qualityPreferenceKey = 'reflex-viewer-quality';
+const toolsDialog = document.querySelector('#session-tools');
+const toolsStatus = document.querySelector('#session-tools-status');
+const diagnostics = document.querySelector('#stream-diagnostics');
+const sourceSelect = document.querySelector('#remote-source');
+const switchSource = document.querySelector('#switch-source');
+const clipboardText = document.querySelector('#remote-clipboard');
+const clipboardSend = document.querySelector('#clipboard-send');
+const clipboardGet = document.querySelector('#clipboard-get');
+const fileInput = document.querySelector('#viewer-file');
+const fileLink = document.querySelector('#incoming-file');
 
 let socket;
 let peerConnection;
 let inputMotion;
 let inputActions;
+let inputAllowed = true;
 let activeKeys = new Set();
+const activeButtons = new Set();
 let gamepadSnapshot = '';
 let gamepadFrame = 0;
 let statsTimer;
@@ -50,15 +62,28 @@ let qualitySupported = false;
 let qualityTimer;
 let qualityRequestId = 0;
 let pendingQualityId;
+let toolsChannel;
+let sessionFiles;
+let fileUrl;
+let reconnectTimer;
+let reconnectAttempts = 0;
+let rejoinAllowed = false;
+let disconnectTimer;
+let streamFailure = '';
 
-try {
-  const preferences = JSON.parse(localStorage.getItem(qualityPreferenceKey));
+function loadQuality(deviceId) {
+  let preferences;
+  try {
+    preferences = JSON.parse(localStorage.getItem(qualityPreferenceKey + ':' + deviceId) ??
+      localStorage.getItem(qualityPreferenceKey));
+  } catch {}
   for (const select of qualityForm.querySelectorAll('select')) {
-    const value = String(preferences?.[select.name]);
-    if ([...select.options].some((option) => option.value === value)) select.value = value;
+    const value = String(preferences?.[select.name] ?? 0);
+    select.value = [...select.options].some((option) => option.value === value) ? value : '0';
   }
-} catch {}
-let qualityPreferences = readQualityPreferences();
+  return readQualityPreferences();
+}
+let qualityPreferences = loadQuality('');
 qualityStatus.textContent = '可在连接前保存偏好。';
 
 if (desktopDeviceId) {
@@ -91,18 +116,50 @@ refreshDevicesButton.addEventListener('click', loadDevices);
 disconnectButton.addEventListener('click', resetSession);
 
 document.querySelector('#quality-button').addEventListener('click', () => openViewerDialog(qualityDialog));
+document.querySelector('#session-tools-button').addEventListener('click', () => openViewerDialog(toolsDialog));
 for (const button of document.querySelectorAll('[data-open-guide]')) {
   button.addEventListener('click', () => openViewerDialog(guideDialog));
 }
-for (const dialog of [qualityDialog, guideDialog]) {
+for (const dialog of [qualityDialog, guideDialog, toolsDialog]) {
   dialog.addEventListener('close', startGamepadPolling);
 }
 qualityForm.addEventListener('submit', (event) => {
   event.preventDefault();
   qualityPreferences = readQualityPreferences();
-  try { localStorage.setItem(qualityPreferenceKey, JSON.stringify(qualityPreferences)); } catch {}
+  const key = selectedDevice ? qualityPreferenceKey + ':' + selectedDevice.id : qualityPreferenceKey;
+  try { localStorage.setItem(key, JSON.stringify(qualityPreferences)); } catch {}
   if (qualitySupported) sendQualityPreferences();
   else qualityStatus.textContent = peerConnection ? '偏好已保存，当前主机尚未支持远程画质设置。' : '偏好已保存，将在连接后应用。';
+});
+for (const button of qualityForm.querySelectorAll('[data-preset]')) {
+  button.addEventListener('click', () => {
+    const [height, fps, mbps] = button.dataset.preset.split(',');
+    qualityForm.elements.height.value = height;
+    qualityForm.elements.fps.value = fps;
+    qualityForm.elements.mbps.value = mbps;
+    qualityForm.requestSubmit(qualityApply);
+  });
+}
+switchSource.addEventListener('click', () => sessionFiles?.send({ type: 'capture:set', sourceId: sourceSelect.value }));
+clipboardSend.addEventListener('click', async () => {
+  let text = clipboardText.value;
+  if (!text && navigator.clipboard?.readText) text = await navigator.clipboard.readText().catch(() => '');
+  if (text.length > 16_000) {
+    toolsStatus.textContent = '剪贴板文本最多 16,000 个字符。';
+    return;
+  }
+  sessionFiles?.send({ type: 'clipboard:set', text });
+});
+clipboardGet.addEventListener('click', () => sessionFiles?.send({ type: 'clipboard:get' }));
+fileInput.addEventListener('change', () => {
+  void sessionFiles?.sendFile(fileInput.files?.[0]);
+  fileInput.value = '';
+});
+fileLink.addEventListener('click', () => {
+  const downloadedUrl = fileUrl;
+  fileUrl = undefined;
+  setTimeout(() => URL.revokeObjectURL(downloadedUrl), 1000);
+  fileLink.hidden = true;
 });
 
 document.querySelector('#fullscreen-button').addEventListener('click', async () => {
@@ -111,21 +168,22 @@ document.querySelector('#fullscreen-button').addEventListener('click', async () 
 });
 
 streamStage.addEventListener('pointerdown', (event) => {
-  if (qualityDialog.open || event.target.closest('.stage-controls, dialog')) return;
+  if (!inputAllowed || qualityDialog.open || toolsDialog.open || event.target.closest('.stage-controls, dialog')) return;
   streamStage.focus({ preventScroll: true });
   if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && event.pointerType === 'mouse') {
     streamStage.requestPointerLock?.();
   }
+  activeButtons.add(event.button);
   sendInput('actions', { type: 'pointer', phase: 'down', ...pointerPosition(event), button: event.button });
 });
 
-streamStage.addEventListener('pointerup', (event) => {
-  if (qualityDialog.open || event.target.closest('.stage-controls, dialog')) return;
-  sendInput('actions', { type: 'pointer', phase: 'up', ...pointerPosition(event), button: event.button });
+window.addEventListener('pointerup', (event) => {
+  if (activeButtons.delete(event.button)) sendInput('actions', { type: 'pointer', phase: 'up', ...pointerPosition(event), button: event.button });
 });
+window.addEventListener('pointercancel', releaseInputs);
 
 streamStage.addEventListener('pointermove', (event) => {
-  if (qualityDialog.open || event.target.closest('.stage-controls, dialog')) return;
+  if (!inputAllowed || qualityDialog.open || toolsDialog.open || event.target.closest('.stage-controls, dialog')) return;
   if (document.pointerLockElement === streamStage) {
     sendInput('motion', { type: 'pointer-motion', dx: event.movementX, dy: event.movementY });
     return;
@@ -134,7 +192,7 @@ streamStage.addEventListener('pointermove', (event) => {
 });
 
 streamStage.addEventListener('wheel', (event) => {
-  if (qualityDialog.open || event.target.closest('.stage-controls, dialog')) return;
+  if (!inputAllowed || qualityDialog.open || toolsDialog.open || event.target.closest('.stage-controls, dialog')) return;
   sendInput('motion', { type: 'wheel', deltaY: event.deltaY });
   event.preventDefault();
 }, { passive: false });
@@ -153,24 +211,73 @@ window.addEventListener('keyup', (event) => {
 });
 
 window.addEventListener('blur', () => {
-  releaseKeys();
+  releaseInputs();
   stopGamepadPolling();
 });
 window.addEventListener('focus', startGamepadPolling);
 document.addEventListener('pointerlockchange', () => {
-  if (document.pointerLockElement !== streamStage) releaseKeys();
+  if (document.pointerLockElement !== streamStage) releaseInputs();
 });
 window.addEventListener('gamepadconnected', startGamepadPolling);
 
 function openViewerDialog(dialog) {
   if (document.pointerLockElement) document.exitPointerLock();
-  releaseKeys();
+  releaseInputs();
   stopGamepadPolling();
   dialog.showModal();
 }
 
 function readQualityPreferences() {
   return Object.fromEntries([...new FormData(qualityForm)].map(([name, value]) => [name, Number(value)]));
+}
+
+function bindSessionTools(connection) {
+  if (typeof window.bindSessionFiles !== 'function') return;
+  const channel = connection.createDataChannel('reflex-session-tools');
+  toolsChannel = channel;
+  const current = () => toolsChannel === channel;
+  sessionFiles = window.bindSessionFiles(channel, {
+    isEnabled: () => current() && !fileInput.disabled,
+    onStatus: (text) => { if (current()) toolsStatus.textContent = text; },
+    onFile: (name, blob) => {
+      if (!current() || fileUrl) return false;
+      fileUrl = URL.createObjectURL(blob);
+      fileLink.href = fileUrl;
+      fileLink.download = name.replace(/[\\/:]/g, '_');
+      fileLink.textContent = '下载 ' + fileLink.download;
+      fileLink.hidden = false;
+      toolsStatus.textContent = '收到文件，点击下载。';
+      return true;
+    },
+    onMessage: (message) => {
+      if (!current()) return;
+      if (message?.type === 'tools:ready') {
+        clipboardSend.disabled = clipboardGet.disabled = message.clipboard !== true;
+        fileInput.disabled = message.files !== true;
+        toolsStatus.textContent = message.clipboard || message.files ? '' : '剪贴板和文件需在推流主机上启用。';
+      } else if (message?.type === 'capture:list' && Array.isArray(message.sources)) {
+        sourceSelect.replaceChildren(...message.sources.map((source) => new Option(source.name, source.id)));
+        sourceSelect.value = message.selected;
+        sourceSelect.disabled = switchSource.disabled = !sourceSelect.options.length;
+        inputAllowed = message.controllable !== false;
+        if (!inputAllowed) {
+          if (document.pointerLockElement) document.exitPointerLock();
+          releaseInputs();
+          stopGamepadPolling();
+          toolsStatus.textContent = '当前采集来源仅观看。';
+        } else startGamepadPolling();
+      } else if (message?.type === 'tools:status') {
+        toolsStatus.textContent = message.text;
+      } else if (message?.type === 'clipboard:text' && typeof message.text === 'string') {
+        clipboardText.value = message.text;
+        toolsStatus.textContent = '已读取，可手动复制到本机剪贴板。';
+      }
+    }
+  });
+  channel.addEventListener('close', () => {
+    if (!current()) return;
+    sourceSelect.disabled = switchSource.disabled = clipboardSend.disabled = clipboardGet.disabled = fileInput.disabled = true;
+  });
 }
 
 function openQualityChannel(connection) {
@@ -375,7 +482,14 @@ function createDeviceEmpty(title, message) {
   return empty;
 }
 
-async function joinDevice(device) {
+async function joinDevice(device, retry = false) {
+  clearTimeout(reconnectTimer);
+  if (!retry) {
+    reconnectAttempts = 0;
+    rejoinAllowed = false;
+    streamFailure = '';
+    qualityPreferences = loadQuality(device.id);
+  }
   leaveSession(false);
   selectedDevice = device;
   disconnectButton.hidden = false;
@@ -391,7 +505,7 @@ async function joinDevice(device) {
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const signalingSocket = new WebSocket(`${protocol}//${location.host}/ws`);
     socket = signalingSocket;
-    connectionTimer = setTimeout(() => showError('连接超时，请检查主机后重试。'), 60_000);
+    connectionTimer = setTimeout(() => retryConnection('连接协商超时。'), 30_000);
     signalingSocket.addEventListener('open', () => signalingSocket.send(JSON.stringify({ type: 'device:join', deviceId: device.id })));
     signalingSocket.addEventListener('message', async (event) => {
       if (socket !== signalingSocket) return;
@@ -403,6 +517,8 @@ async function joinDevice(device) {
         stageMessage.textContent = `请在 ${message.device.name} 上接受连接请求。`;
         pathLabel.textContent = '待主机确认';
       } else if (message.type === 'viewer:accepted') {
+        if (peerConnection) return;
+        rejoinAllowed = true;
         hostId = message.hostId;
         try { await beginReceive(message); }
         catch {
@@ -411,6 +527,10 @@ async function joinDevice(device) {
       } else if (message.type === 'signal') {
         if (message.from === hostId) await handleSignal(message.payload);
       } else if (message.type === 'session:error') {
+        if (retry && ['host_offline', 'host_busy'].includes(message.code)) {
+          retryConnection('主机暂未恢复可用。');
+          return;
+        }
         const labels = {
           host_offline: '这台设备已离线。',
           host_busy: '主机正在处理另一个连接。',
@@ -419,14 +539,18 @@ async function joinDevice(device) {
         };
         showError(labels[message.code] ?? '无法连接这台设备，请重试。');
       } else if (message.type === 'session:ended') {
-        showError('主机已断开连接。');
+        if (message.reason === 'host_disconnected') retryConnection('主机连接中断。');
+        else {
+          resetSession();
+          stageMessage.textContent = '主机已结束串流。';
+        }
       }
     });
     signalingSocket.addEventListener('error', () => {
-      if (socket === signalingSocket) showError('信令服务连接失败，请检查网络后重试。');
+      if (socket === signalingSocket) retryConnection('VPS 信令连接失败。');
     });
     signalingSocket.addEventListener('close', () => {
-      if (socket === signalingSocket) showError('信令连接已关闭。');
+      if (socket === signalingSocket) retryConnection('VPS 信令连接关闭。');
     });
   } catch (error) {
     showError(error.message || '连接失败，请重试。');
@@ -447,6 +571,7 @@ async function beginReceive(message) {
   inputActions = peerConnection.createDataChannel('reflex-input-actions', { ordered: true });
   inputActions.addEventListener('open', startGamepadPolling);
   openQualityChannel(connection);
+  bindSessionTools(connection);
 
   const receivedStream = new MediaStream();
   video.srcObject = receivedStream;
@@ -468,6 +593,9 @@ async function beginReceive(message) {
     const state = connection.connectionState;
     if (state === 'connected') {
       clearTimeout(connectionTimer);
+      clearTimeout(disconnectTimer);
+      reconnectAttempts = 0;
+      streamFailure = '';
       setDeviceButtonsLoading(selectedDevice?.id, true);
       setConnectionState('已连接', true);
       pathLabel.textContent = 'WebRTC';
@@ -476,14 +604,25 @@ async function beginReceive(message) {
       stageMessage.textContent = '等待主机发送画面。';
       startStats(connection);
     } else if (state === 'failed' || state === 'closed') {
-      showError('媒体连接失败，请检查主机网络或 TURN 配置。');
+      retryConnection('ICE 媒体连接失败，未建立直连或中继。');
+    } else if (state === 'disconnected') {
+      clearTimeout(disconnectTimer);
+      disconnectTimer = setTimeout(() => {
+        if (peerConnection === connection && connection.connectionState === 'disconnected') retryConnection('媒体连接中断。');
+      }, 3000);
     } else {
       setConnectionState('建立媒体连接', false);
     }
   });
 
   peerConnection.addEventListener('iceconnectionstatechange', () => {
-    if (peerConnection === connection && connection.iceConnectionState === 'failed') showError('ICE 连接失败，请确认 VPS 的 TURN 中继端口已开放。');
+    if (peerConnection === connection && connection.iceConnectionState === 'failed') retryConnection('ICE 失败，请检查网络和 TURN 中继。');
+  });
+  connection.addEventListener('icecandidateerror', ({ errorCode, url }) => {
+    if (peerConnection === connection && typeof url === 'string' && /^turns?:/i.test(url)) {
+      streamFailure = 'TURN 候选收集错误 ' + errorCode;
+      diagnostics.textContent = streamFailure;
+    }
   });
   const localCandidates = [];
   let offerSent = false;
@@ -550,16 +689,18 @@ function pointerPosition(event) {
 }
 
 function isControllingStage() {
-  return document.pointerLockElement === streamStage || document.activeElement === streamStage;
+  return inputAllowed && (document.pointerLockElement === streamStage || document.activeElement === streamStage);
 }
 
-function releaseKeys() {
+function releaseInputs() {
   for (const code of activeKeys) sendInput('actions', { type: 'key', phase: 'up', code });
   activeKeys.clear();
+  for (const button of activeButtons) sendInput('actions', { type: 'pointer', phase: 'up', button });
+  activeButtons.clear();
 }
 
 function startGamepadPolling() {
-  if (!gamepadFrame && !qualityDialog.open && !guideDialog.open && document.hasFocus() && inputActions?.readyState === 'open') {
+  if (inputAllowed && !gamepadFrame && !qualityDialog.open && !guideDialog.open && !toolsDialog.open && document.hasFocus() && inputActions?.readyState === 'open') {
     gamepadFrame = requestAnimationFrame(pollGamepads);
   }
 }
@@ -581,18 +722,22 @@ function pollGamepads() {
     return;
   }
   if (gamepad) {
-    const axes = Array.from({ length: 2 }, (_, index) => {
+    const axes = Array.from({ length: 4 }, (_, index) => {
       const value = gamepad.axes[index] || 0;
-      return value > 0.25 ? 1 : value < -0.25 ? -1 : 0;
+      return Math.abs(value) >= 0.08 ? Math.round(value * 1000) / 1000 : 0;
     });
-    const buttons = gamepad.buttons.slice(0, 16).map((button) => button.pressed ? 1 : 0);
+    const buttons = gamepad.buttons.slice(0, 17).map((button, index) =>
+      index === 6 || index === 7 ? Math.round(button.value * 255) / 255 : Number(button.pressed));
     const snapshot = JSON.stringify([axes, buttons]);
     if (snapshot !== gamepadSnapshot) {
       sendInput('actions', { type: 'gamepad-state', axes, buttons });
       gamepadSnapshot = snapshot;
     }
   } else {
-    if (gamepadSnapshot) stopGamepadPolling();
+    if (gamepadSnapshot && inputActions?.readyState === 'open') {
+      sendInput('actions', { type: 'gamepad-state', axes: [0, 0, 0, 0], buttons: [] });
+      gamepadSnapshot = '';
+    }
     return;
   }
   startGamepadPolling();
@@ -614,9 +759,10 @@ function startStats(connection) {
     if (inbound?.frameWidth && inbound.frameHeight) resolutionMetric.textContent = `${inbound.frameWidth}×${inbound.frameHeight}`;
     if (inbound?.framesPerSecond != null) fpsMetric.textContent = `${Math.round(inbound.framesPerSecond)} FPS`;
 
-    if (inbound && previousVideo && inbound.id === previousVideo.id && inbound.bytesReceived >= previousVideo.bytesReceived) {
-      const elapsedMs = inbound.timestamp - previousVideo.timestamp;
-      const receivedBytes = inbound.bytesReceived - previousVideo.bytesReceived;
+    const previous = inbound && previousVideo?.id === inbound.id ? previousVideo : undefined;
+    if (inbound && previous && inbound.bytesReceived >= previous.bytesReceived) {
+      const elapsedMs = inbound.timestamp - previous.timestamp;
+      const receivedBytes = inbound.bytesReceived - previous.bytesReceived;
       if (elapsedMs > 0) bitrateMetric.textContent = `${(receivedBytes * 8 / elapsedMs / 1000).toFixed(1)} Mbps`;
     } else {
       bitrateMetric.textContent = '— Mbps';
@@ -633,6 +779,16 @@ function startStats(connection) {
     routeMetric.textContent = route;
     pathLabel.textContent = route === '—' ? 'WebRTC' : route;
     latencyMetric.textContent = pair?.currentRoundTripTime == null ? '— ms RTT' : `${Math.round(pair.currentRoundTripTime * 1000)} ms RTT`;
+    const received = inbound?.packetsReceived - previous?.packetsReceived;
+    const lost = Math.max(0, inbound?.packetsLost - previous?.packetsLost);
+    const decoded = inbound?.framesDecoded - previous?.framesDecoded;
+    const decodeTime = inbound?.totalDecodeTime - previous?.totalDecodeTime;
+    const format = (value, suffix) => Number.isFinite(value) ? value.toFixed(1) + suffix : '—';
+    diagnostics.textContent = [
+      `媒体路径 ${route} · ${local?.protocol?.toUpperCase() ?? '—'} · ${latencyMetric.textContent}`,
+      `丢包 ${format(lost * 100 / (received + lost), '%')} · 抖动 ${format(inbound?.jitter * 1000, ' ms')} · 解码 ${format(decodeTime * 1000 / decoded, ' ms/帧')}`,
+      streamFailure
+    ].filter(Boolean).join('\n');
   }, 1200);
 }
 
@@ -643,9 +799,28 @@ function showError(message) {
   stageTitle.textContent = '暂时无法连接';
   stageMessage.textContent = message;
   pathLabel.textContent = '连接失败';
+  diagnostics.textContent = message;
+}
+
+function retryConnection(message) {
+  const device = selectedDevice;
+  if (!rejoinAllowed || !device || reconnectAttempts >= 4) {
+    showError(streamFailure ? message + ' ' + streamFailure : message);
+    return;
+  }
+  leaveSession();
+  const delay = [1000, 2000, 4000, 8000][reconnectAttempts++];
+  setConnectionState('正在重连', false);
+  stageTitle.textContent = '正在重连';
+  stageMessage.textContent = message + ' 将重新连接 ' + device.name + '。';
+  diagnostics.textContent = stageMessage.textContent;
+  reconnectTimer = setTimeout(() => void joinDevice(device, true), delay);
 }
 
 function resetSession() {
+  clearTimeout(reconnectTimer);
+  reconnectAttempts = 0;
+  rejoinAllowed = false;
   leaveSession();
   selectedDevice = undefined;
   disconnectButton.hidden = true;
@@ -681,6 +856,7 @@ function setDeviceButtonsLoading(deviceId, loading) {
 
 function leaveSession(notify = true) {
   clearTimeout(connectionTimer);
+  clearTimeout(disconnectTimer);
   if (notify && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'session:leave' }));
   socket?.close();
   socket = undefined;
@@ -690,7 +866,8 @@ function leaveSession(notify = true) {
 
 function closePeerConnection() {
   clearInterval(statsTimer);
-  releaseKeys();
+  releaseInputs();
+  if (document.pointerLockElement) document.exitPointerLock();
   stopGamepadPolling();
   const connection = peerConnection;
   peerConnection = undefined;
@@ -698,6 +875,18 @@ function closePeerConnection() {
   qualitySupported = false;
   finishQualityRequest('可在连接前保存偏好。');
   connection?.close();
+  toolsChannel = undefined;
+  sessionFiles = undefined;
+  inputAllowed = true;
+  sourceSelect.replaceChildren();
+  sourceSelect.disabled = switchSource.disabled = clipboardSend.disabled = clipboardGet.disabled = fileInput.disabled = true;
+  clipboardText.value = '';
+  if (fileUrl) URL.revokeObjectURL(fileUrl);
+  fileUrl = undefined;
+  fileLink.hidden = true;
+  fileLink.removeAttribute('href');
+  toolsStatus.textContent = '连接支持串流工具的主机后可用。';
+  diagnostics.textContent = '连接后显示网络与解码数据。';
   inputMotion = undefined;
   inputActions = undefined;
   hostId = undefined;

@@ -1,11 +1,13 @@
-const { app, BrowserWindow, desktopCapturer, dialog, ipcMain, safeStorage, screen } = require('electron');
+const { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, safeStorage, screen } = require('electron');
 const { randomUUID } = require('node:crypto');
 const { isIP } = require('node:net');
 const os = require('node:os');
-const { readFile, writeFile, mkdir, appendFile, stat } = require('node:fs/promises');
+const { readFile, writeFile, mkdir, appendFile, open, stat } = require('node:fs/promises');
 const { execFileSync, fork, spawn } = require('node:child_process');
 const path = require('node:path');
+const readline = require('node:readline');
 const WebSocket = require('ws');
+const { Bonjour } = require('bonjour-service');
 const { createInputRouter } = require('./gamepad.cjs');
 
 app.setAppUserModelId('com.reflex.streaming.host');
@@ -26,6 +28,9 @@ let activeViewerId;
 let pendingViewerId;
 let inputHelper;
 let reconnectTimer;
+let captureDisplay;
+let bonjour;
+let advertisedService;
 let localServerProcess;
 let localServerStartPromise;
 let localServerExit;
@@ -49,13 +54,19 @@ app.on('before-quit', () => {
   socket?.close();
   localServerProcess?.kill();
   vpsDeploymentProcess?.kill();
+  stopAdvertising();
 });
 
 function installIpcHandlers() {
   ipcMain.handle('host:get-settings', () => ({
     deviceId: settings.deviceId, serverUrl: settings.serverUrl, deviceName: settings.deviceName,
     username: settings.username, keepConsoleVisible: settings.keepConsoleVisible,
-    password: readSavedPassword(), platform: getHostPlatform()
+    password: readSavedPassword(), platform: getHostPlatform(),
+    captureDisplaySourceId: settings.captureDisplaySourceId || '',
+    allowClipboard: settings.allowClipboard === true,
+    allowFiles: settings.allowFiles === true,
+    allowRemoteDisplays: settings.allowRemoteDisplays === true,
+    wakeTargets: settings.wakeTargets || {}
   }));
   ipcMain.handle('host:get-devices', getDevices);
   ipcMain.handle('host:get-server-status', getServerStatus);
@@ -63,21 +74,25 @@ function installIpcHandlers() {
   ipcMain.handle('host:stop-local-server', stopLocalServer);
   ipcMain.handle('host:deploy-vps', (_event, configuration) => deployToVps(configuration));
   ipcMain.handle('host:choose-server-file', (_event, kind) => chooseServerFile(kind));
+  ipcMain.handle('host:choose-session-file', (_event, viewerId) => chooseSessionFile(viewerId));
+  ipcMain.handle('host:discover-servers', discoverLocalServers);
+  ipcMain.handle('host:set-session-tools', setSessionTools);
+  ipcMain.handle('host:configure-wake', (_event, deviceId, options) => configureWake(deviceId, options));
+  ipcMain.handle('host:wake-device', (_event, deviceId) => wakeDevice(deviceId));
   ipcMain.handle('host:open-viewer', (_event, deviceId) => openViewer(deviceId));
-  ipcMain.handle('host:get-display-source', async () => {
-    if (!activeViewerId) throw new Error('Approve a viewer before capturing the desktop.');
-    const sources = await desktopCapturer.getSources({
-      types: ['screen'],
-      thumbnailSize: { width: 1280, height: 720 },
-      fetchWindowIcons: false
-    });
-    const display = screen.getPrimaryDisplay();
-    const displayId = String(display.id);
-    const source = sources.find((candidate) => candidate.display_id === displayId) ?? sources[0];
-    if (!source) throw new Error('No screen is available for capture.');
-    const displaySize = screen.getAllDisplays().find((screenDisplay) => String(screenDisplay.id) === source.display_id)?.size;
-    return { sourceId: source.id, displaySize: displaySize ?? source.thumbnail.getSize() };
+  ipcMain.handle('host:get-display-source', (_event, sourceId) => getDisplaySource(sourceId));
+  ipcMain.handle('host:list-display-sources', listDisplaySources);
+  ipcMain.handle('host:set-capture-display', (_event, sourceId, viewerId, persist) => setCaptureDisplaySource(sourceId, viewerId, persist));
+  ipcMain.handle('host:clipboard-read', (_event, viewerId) => {
+    if (!isActiveViewer(viewerId) || settings.allowClipboard !== true) return { ok: false };
+    return { ok: true, text: clipboard.readText().slice(0, 16_000) };
   });
+  ipcMain.handle('host:clipboard-write', (_event, viewerId, text) => {
+    if (!isActiveViewer(viewerId) || settings.allowClipboard !== true || typeof text !== 'string' || text.length > 16_000) return { ok: false };
+    clipboard.writeText(text);
+    return { ok: true };
+  });
+  ipcMain.handle('host:save-received-file', (_event, viewerId, filename, bytes) => saveReceivedFile(viewerId, filename, bytes));
   ipcMain.handle('host:login', async (_event, credentials) => login(credentials));
   ipcMain.handle('host:logout', () => {
     logout();
@@ -105,16 +120,204 @@ function installIpcHandlers() {
 
   ipcMain.on('host:viewer-end', (_event, message) => {
     if (!activeViewerId || message.viewerId !== activeViewerId || socket?.readyState !== WebSocket.OPEN) return;
-    socket.send(JSON.stringify({ type: 'viewer:end', viewerId: activeViewerId }));
+    socket.send(JSON.stringify({ type: 'viewer:end', viewerId: activeViewerId, interrupted: message.interrupted === true }));
     activeViewerId = undefined;
     closeInputHelper();
     restoreHostWindow();
   });
 
   ipcMain.on('host:input', (_event, input) => {
-    if (!activeViewerId || input?.viewerId !== activeViewerId || !inputHelper || inputHelper.exitCode !== null) return;
-    if (JSON.stringify(input).length <= 1024) inputHelper.routeInput(input);
+    if (!activeViewerId || input?.viewerId !== activeViewerId || !captureDisplay || !inputHelper || inputHelper.exitCode !== null) return;
+    if (!['key', 'pointer', 'pointer-motion', 'wheel', 'gamepad-state'].includes(input.type)) return;
+    if (JSON.stringify(input).length > 2048) return;
+    const routedInput = { ...input };
+    delete routedInput.absoluteX;
+    delete routedInput.absoluteY;
+    if (Number.isFinite(input.x) && Number.isFinite(input.y)) {
+      const bounds = captureDisplay.bounds;
+      const point = {
+        x: Math.round(bounds.x + Math.max(0, Math.min(1, input.x)) * (bounds.width - 1)),
+        y: Math.round(bounds.y + Math.max(0, Math.min(1, input.y)) * (bounds.height - 1))
+      };
+      const native = process.platform === 'win32' ? screen.dipToScreenPoint(point) : point;
+      routedInput.absoluteX = native.x;
+      routedInput.absoluteY = native.y;
+    }
+    inputHelper.routeInput(routedInput);
   });
+}
+
+function isActiveViewer(viewerId) {
+  return Boolean(activeViewerId) && viewerId === activeViewerId;
+}
+
+async function enumerateSources(includeWindows) {
+  const captures = await desktopCapturer.getSources({ types: includeWindows ? ['screen', 'window'] : ['screen'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: false });
+  const displays = screen.getAllDisplays();
+  return captures.map((capture) => {
+    const display = displays.find((entry) => String(entry.id) === capture.display_id);
+    const window = capture.id.startsWith('window:');
+    const size = display?.size || capture.thumbnail.getSize();
+    return {
+      id: capture.id,
+      name: window ? capture.name : display?.label || capture.name,
+      kind: window ? 'window' : 'screen',
+      display,
+      width: size.width,
+      height: size.height
+    };
+  });
+}
+
+async function listDisplaySources() {
+  const sources = await enumerateSources(true);
+  return sources.map(({ display, ...source }) => source);
+}
+
+async function getDisplaySource(requestedSourceId) {
+  if (!activeViewerId) throw new Error('Approve a viewer before capturing the desktop.');
+  const selectedId = requestedSourceId || settings.captureDisplaySourceId;
+  const sources = await enumerateSources(selectedId?.startsWith('window:'));
+  const screens = sources.filter((entry) => entry.kind === 'screen');
+  const source = selectedId ? sources.find((entry) => entry.id === selectedId) :
+    screens.find((entry) => entry.display?.id === screen.getPrimaryDisplay().id) || screens[0];
+  if (!source) throw new Error('所选采集来源已关闭或不可用，请重新选择。');
+  return { sourceId: source.id, displaySize: { width: source.width, height: source.height }, kind: source.kind };
+}
+
+async function setCaptureDisplaySource(sourceId, viewerId, persist) {
+  if (typeof sourceId !== 'string' || (viewerId && !isActiveViewer(viewerId))) return { ok: false };
+  // Persist monitor selection only. Window IDs can be reused by a later process.
+  const source = sourceId && (await enumerateSources(sourceId.startsWith('window:'))).find((entry) => entry.id === sourceId);
+  if ((sourceId && !source) || (viewerId && !isActiveViewer(viewerId))) return { ok: false };
+  if (viewerId) {
+    const nextDisplay = source?.kind === 'screen' ? source.display : undefined;
+    if (captureDisplay?.id !== nextDisplay?.id) closeInputHelper();
+    captureDisplay = nextDisplay;
+    if (captureDisplay && !inputHelper) startInputHelper();
+  }
+  if (persist) {
+    settings.captureDisplaySourceId = source?.kind === 'screen' ? source.id : '';
+    await saveSettings();
+  }
+  return { ok: true, controllable: Boolean(captureDisplay) };
+}
+
+async function setSessionTools(_event, options) {
+  if (typeof options?.clipboard !== 'boolean' || typeof options?.files !== 'boolean' ||
+      typeof options?.remoteDisplays !== 'boolean') return { ok: false };
+  settings.allowClipboard = options.clipboard;
+  settings.allowFiles = options.files;
+  settings.allowRemoteDisplays = options.remoteDisplays;
+  await saveSettings();
+  return { ok: true };
+}
+
+const fileLimit = 16 * 1024 * 1024;
+
+async function chooseSessionFile(viewerId) {
+  if (!isActiveViewer(viewerId) || settings.allowFiles !== true) return { canceled: true };
+  const result = await dialog.showOpenDialog(window, { title: '选择要发送的文件', properties: ['openFile'] });
+  if (result.canceled || !result.filePaths.length) return { canceled: true };
+  const handle = await open(result.filePaths[0], 'r');
+  try {
+    const metadata = await handle.stat();
+    if (!metadata.isFile() || metadata.size > fileLimit) return { canceled: true, message: '请选择不超过 16 MiB 的普通文件。' };
+    const bytes = Buffer.alloc(metadata.size + 1);
+    const { bytesRead } = await handle.read({ buffer: bytes, length: bytes.length, position: 0 });
+    if (!isActiveViewer(viewerId) || settings.allowFiles !== true) return { canceled: true };
+    if (bytesRead !== metadata.size) return { canceled: true, message: '文件在读取时发生变化，请重新选择。' };
+    return { canceled: false, name: path.basename(result.filePaths[0]), bytes: Uint8Array.from(bytes.subarray(0, bytesRead)) };
+  } finally {
+    await handle.close();
+  }
+}
+
+async function saveReceivedFile(viewerId, filename, bytes) {
+  if (!isActiveViewer(viewerId) || settings.allowFiles !== true || typeof filename !== 'string' ||
+      filename.length < 1 || filename.length > 200 || !(bytes instanceof Uint8Array) || bytes.byteLength > fileLimit) return { ok: false };
+  const safeName = filename.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/[. ]+$/, '') || 'reflex-file';
+  const result = await dialog.showSaveDialog(window, { title: '保存远程文件', defaultPath: safeName });
+  if (result.canceled || !result.filePath || !isActiveViewer(viewerId) || settings.allowFiles !== true) return { ok: false };
+  await writeFile(result.filePath, bytes);
+  return { ok: true };
+}
+
+async function discoverLocalServers() {
+  const discovery = new Bonjour({}, () => {});
+  const browser = discovery.find({ type: 'reflex', protocol: 'tcp' });
+  const servers = new Map();
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      browser.stop();
+      discovery.destroy();
+      resolve([...servers.values()].slice(0, 16));
+    }, 1800);
+    browser.on('up', (service) => {
+      const address = service.addresses?.find((entry) => isIP(entry) === 4) || service.addresses?.find((entry) => isIP(entry) === 6);
+      if (!Number.isInteger(service.port) || service.port < 1 || service.port > 65535) return;
+      const secure = service.txt?.secure === 'true';
+      const domain = service.txt?.domain;
+      const host = secure ? typeof domain === 'string' && isDnsName(domain) && domain
+        : address && (isIP(address) === 6 ? `[${address}]` : address);
+      if (!host) return;
+      const url = `${secure ? 'https' : 'http'}://${host}:${service.port}`;
+      servers.set(url, { name: service.name || 'Reflex Server', url });
+    });
+    browser.on('error', () => {});
+  });
+}
+
+async function configureWake(deviceId, configuration) {
+  if (typeof deviceId !== 'string' || !/^[A-Za-z0-9_-]{8,80}$/.test(deviceId)) return { ok: false };
+  if (configuration === null) {
+    if (settings.wakeTargets) delete settings.wakeTargets[deviceId];
+    await saveSettings();
+    return { ok: true };
+  }
+  const mac = String(configuration?.mac || '').replace(/[:-]/g, '').toUpperCase();
+  const broadcast = String(configuration?.broadcast || '255.255.255.255');
+  if (!/^[A-F0-9]{12}$/.test(mac) || !localBroadcastAddresses().has(broadcast)) return { ok: false, message: '请填写有效的 MAC 地址和本机所在网段的 IPv4 广播地址。' };
+  settings.wakeTargets = { ...(settings.wakeTargets || {}), [deviceId]: { mac, broadcast } };
+  await saveSettings();
+  return { ok: true, target: settings.wakeTargets[deviceId] };
+}
+
+function localBroadcastAddresses() {
+  const addresses = new Set(['255.255.255.255']);
+  for (const entry of Object.values(os.networkInterfaces()).flat()) {
+    if (entry.internal || entry.family !== 'IPv4') continue;
+    const mask = entry.netmask.split('.').map(Number);
+    const broadcast = entry.address.split('.').map((octet, index) => Number(octet) | (~mask[index] & 255));
+    addresses.add(broadcast.join('.'));
+  }
+  return addresses;
+}
+
+async function wakeDevice(deviceId) {
+  const targets = settings.wakeTargets || {};
+  const target = Object.hasOwn(targets, deviceId) && targets[deviceId];
+  if (!target || !localBroadcastAddresses().has(target.broadcast) || !/^[A-F0-9]{12}$/.test(target.mac)) return { ok: false, message: '请配置 MAC 地址和当前网段的广播地址。' };
+  const packet = Buffer.concat([Buffer.alloc(6, 0xff), Buffer.from(target.mac.repeat(16), 'hex')]);
+  const datagram = require('node:dgram').createSocket('udp4');
+  try {
+    await new Promise((resolve, reject) => {
+      datagram.once('error', reject);
+      datagram.bind(0, () => {
+        try {
+          datagram.setBroadcast(true);
+          datagram.send(packet, 9, target.broadcast, (error) => error ? reject(error) : resolve());
+        } catch (error) {
+          reject(error);
+        }
+      });
+    });
+    return { ok: true };
+  } catch {
+    return { ok: false, message: '未能向本机网络发送唤醒包。' };
+  } finally {
+    try { datagram.close(); } catch {}
+  }
 }
 
 const localStateFile = () => path.join(app.getPath('userData'), 'reflex-server', 'reflex-state.json');
@@ -149,6 +352,7 @@ async function launchLocalServer(configuration) {
   const password = String(configuration?.password ?? '');
   const allowRegistration = configuration?.allowRegistration === true;
   const https = configuration?.https === true;
+  const advertise = configuration?.advertise === true;
   const domain = https ? String(configuration.domain ?? '').trim().toLowerCase() : '';
   const certificate = https ? String(configuration.certificate ?? '').trim() : '';
   const privateKey = https ? String(configuration.privateKey ?? '').trim() : '';
@@ -200,6 +404,7 @@ async function launchLocalServer(configuration) {
     localServerProcess = undefined;
     localServerRunning = false;
     localServerExit = undefined;
+    stopAdvertising();
     sendToWindow({ type: 'host:local-server-stopped', code });
   });
   const ready = await new Promise((resolve) => {
@@ -224,7 +429,21 @@ async function launchLocalServer(configuration) {
   }
 
   localServerRunning = true;
-  localServerConfiguration = { port, allowRegistration, https, domain, certificate, privateKey, turnUrls };
+  localServerConfiguration = { port, allowRegistration, https, domain, certificate, privateKey, turnUrls, advertise };
+  if (advertise) {
+    try {
+      bonjour = new Bonjour({}, () => {});
+      advertisedService = bonjour.publish({
+        name: `Reflex - ${os.hostname()}-${port}`,
+        type: 'reflex',
+        port,
+        txt: https ? { secure: 'true', domain } : { secure: 'false' }
+      });
+      advertisedService.on('error', () => {});
+    } catch {
+      stopAdvertising();
+    }
+  }
   settings.localServer = localServerConfiguration;
   await saveSettings().catch(() => {});
   return {
@@ -235,6 +454,18 @@ async function launchLocalServer(configuration) {
     password: !initialized ? password : undefined,
     busy: false
   };
+}
+
+function stopAdvertising() {
+  const current = bonjour;
+  bonjour = undefined;
+  if (!advertisedService) {
+    current?.destroy();
+    return;
+  }
+  const service = advertisedService;
+  advertisedService = undefined;
+  service.stop(() => current?.destroy());
 }
 
 async function stopLocalServer() {
@@ -475,7 +706,7 @@ async function openViewer(deviceId) {
       width: 1200, height: 800, minWidth: 760, minHeight: 550, show: false,
       backgroundColor: '#0b0d12', autoHideMenuBar: true,
       webPreferences: {
-        partition: 'reflex-desktop-viewer', contextIsolation: true, sandbox: true,
+        partition: 'persist:reflex-desktop-viewer', contextIsolation: true, sandbox: true,
         nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required'
       }
     });
@@ -593,7 +824,7 @@ function handleServerMessage(data) {
   }
   if (message.type === 'viewer:joined') {
     activeViewerId = message.viewerId;
-    startInputHelper();
+    captureDisplay = undefined;
     sendToWindow({ type: 'host:viewer-accepted', viewerId: message.viewerId, iceServers: message.iceServers });
     if (!settings.keepConsoleVisible && process.env.REFLEX_HOST_KEEP_VISIBLE !== 'true' && window && !window.isDestroyed()) window.minimize();
     return;
@@ -642,28 +873,67 @@ function startInputHelper() {
   }
 
   let helper;
+  let gamepadHelper;
   if (process.platform === 'linux') {
     helper = spawn(process.execPath, [path.join(__dirname, 'input-helper-linux.cjs')], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       stdio: ['pipe', 'ignore', 'pipe']
     });
+    const helperPath = path.join(app.isPackaged ? process.resourcesPath : __dirname, 'gamepad-linux.py');
+    gamepadHelper = spawn('/usr/bin/python3', [helperPath], { stdio: ['pipe', 'pipe', 'ignore'] });
+    gamepadHelper.on('error', () => {});
+    gamepadHelper.stdin.on('error', () => {});
   } else {
     const helperPath = path.join(app.isPackaged ? process.resourcesPath : __dirname, 'input-helper.ps1');
     const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const escapedHelperPath = helperPath.replace(/'/g, "''");
     const loadHelperInMemory = `$source = [System.IO.File]::ReadAllText('${escapedHelperPath}'); & ([ScriptBlock]::Create($source))`;
     helper = spawn(powershell, ['-NoProfile', '-NonInteractive', '-Command', loadHelperInMemory], {
+      env: {
+        ...process.env,
+        REFLEX_VIGEM_CLIENT_DLL: process.env.REFLEX_VIGEM_CLIENT_DLL ||
+          path.join(app.getPath('userData'), 'Nefarius.ViGEm.Client.dll')
+      },
       windowsHide: true,
-      stdio: ['pipe', 'ignore', 'pipe']
+      stdio: ['pipe', 'pipe', 'pipe']
     });
   }
 
   inputHelper = helper;
   const currentHelper = inputHelper;
+  const nativeGamepad = gamepadHelper || currentHelper;
+  let nativeReady = false;
+  let latestGamepad;
+  let gamepadPending = false;
+  const writeNative = (event) => {
+    latestGamepad = event;
+    if (!nativeReady || !nativeGamepad.stdin.writable) return false;
+    if (nativeGamepad.stdin.writableNeedDrain) {
+      gamepadPending = true;
+    } else {
+      gamepadPending = false;
+      nativeGamepad.stdin.write(JSON.stringify(event) + '\n');
+    }
+    return true;
+  };
+  nativeGamepad.stdin.on('drain', () => {
+    if (gamepadPending && inputHelper === currentHelper) writeNative(latestGamepad);
+  });
   currentHelper.routeInput = createInputRouter((event) => {
     if (!currentHelper.stdin.writable) return;
     if (event.type === 'pointer-motion' && currentHelper.stdin.writableLength > 4096) return;
     currentHelper.stdin.write(JSON.stringify(event) + '\n');
+  }, writeNative);
+  readline.createInterface({ input: nativeGamepad.stdout }).on('line', (line) => {
+    if (inputHelper !== currentHelper) return;
+    const ready = line === 'GAMEPAD_READY';
+    if (!ready && line !== 'GAMEPAD_UNAVAILABLE') return;
+    nativeReady = ready;
+    if (latestGamepad) currentHelper.routeInput(latestGamepad);
+  });
+  nativeGamepad.on('exit', () => {
+    nativeReady = false;
+    if (gamepadHelper && inputHelper === currentHelper && latestGamepad) currentHelper.routeInput(latestGamepad);
   });
   currentHelper.stdin.on('error', () => {});
   let shutdownTimer;
@@ -671,13 +941,16 @@ function startInputHelper() {
   currentHelper.on('error', () => sendToWindow({ type: 'host:error', message: 'Desktop input helper could not be started.' }));
   currentHelper.on('exit', () => {
     clearTimeout(shutdownTimer);
+    gamepadHelper?.stdin.end();
     if (inputHelper === currentHelper) inputHelper = undefined;
   });
   currentHelper.stopGracefully = () => {
     if (currentHelper.exitCode !== null || currentHelper.killed) return;
     currentHelper.stdin.end();
+    gamepadHelper?.stdin.end();
     shutdownTimer = setTimeout(() => {
       if (currentHelper.exitCode === null) currentHelper.kill();
+      if (gamepadHelper?.exitCode === null) gamepadHelper.kill();
     }, 1500);
     shutdownTimer.unref();
   };
@@ -701,6 +974,7 @@ function closeSocket() {
   socket = undefined;
   if (currentSocket && currentSocket.readyState < WebSocket.CLOSING) currentSocket.close();
   activeViewerId = undefined;
+  captureDisplay = undefined;
   pendingViewerId = undefined;
   closeInputHelper();
 }

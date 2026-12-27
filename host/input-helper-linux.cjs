@@ -41,9 +41,7 @@ function handleKey(message) {
 
 function handlePointer(message) {
   const args = [];
-  if (isFiniteNumber(message.x) && isFiniteNumber(message.y)) {
-    args.push('mousemove', absoluteCoordinate(message.x, screenWidth), absoluteCoordinate(message.y, screenHeight));
-  }
+  args.push(...pointerPosition(message));
   if (![0, 1, 2].includes(message.button) || (message.phase !== 'down' && message.phase !== 'up')) {
     if (args.length) runXdotool(args);
     return;
@@ -63,13 +61,20 @@ function handlePointerMotion(message) {
       String(Math.round(clamp(message.dx, -32768, 32767))),
       String(Math.round(clamp(message.dy, -32768, 32767)))
     ]);
-  } else if (isFiniteNumber(message.x) && isFiniteNumber(message.y)) {
-    runXdotool([
-      'mousemove',
-      absoluteCoordinate(message.x, screenWidth),
-      absoluteCoordinate(message.y, screenHeight)
-    ]);
+  } else {
+    const position = pointerPosition(message);
+    if (position.length) runXdotool(position);
   }
+}
+
+function pointerPosition(message) {
+  if (Number.isInteger(message.absoluteX) && Number.isInteger(message.absoluteY)) {
+    return ['mousemove', String(message.absoluteX), String(message.absoluteY)];
+  }
+  if (isFiniteNumber(message.x) && isFiniteNumber(message.y)) {
+    return ['mousemove', absoluteCoordinate(message.x, screenWidth), absoluteCoordinate(message.y, screenHeight)];
+  }
+  return [];
 }
 
 function handleWheel(message) {

@@ -1,13 +1,20 @@
 package com.reflex.streaming
 
 import android.content.pm.ActivityInfo
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.hardware.input.InputManager
 import android.os.Bundle
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -32,10 +39,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -47,6 +57,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -89,11 +100,17 @@ private val ReflexMuted = Color(0xFF9298A7)
 private val ReflexGreen = Color(0xFF56D7A0)
 private val ReflexRed = Color(0xFFFF929A)
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), InputManager.InputDeviceListener {
     private val model by viewModels<ReflexViewModel>()
+    private val axes = FloatArray(4)
+    private val buttons = FloatArray(17)
+    private val hat = FloatArray(4)
+    private val triggers = FloatArray(2)
+    private var controllerId = -1
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        getSystemService(InputManager::class.java).registerInputDeviceListener(this, null)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = false
@@ -102,57 +119,101 @@ class MainActivity : ComponentActivity() {
         setContent { ReflexTheme { ReflexApplication(model, this) } }
     }
 
-    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
-        val code = androidCodeForKey(keyCode)
-        if (model.activeDevice != null && code != null && event?.repeatCount == 0) {
-            model.sendVirtualKey(code, true)
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val button = gamepadButton(event.keyCode)
+        if (model.activeDevice != null && button != null &&
+            (event.isFromSource(InputDevice.SOURCE_GAMEPAD) || event.isFromSource(InputDevice.SOURCE_DPAD))) {
+            selectController(event.deviceId)
+            buttons[button] = if (event.action == KeyEvent.ACTION_DOWN) 1f else 0f
+            if (event.repeatCount == 0) sendController()
             return true
         }
-        return super.onKeyDown(keyCode, event)
-    }
-
-    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent?): Boolean {
-        val code = androidCodeForKey(keyCode)
-        if (model.activeDevice != null && code != null) {
-            model.sendVirtualKey(code, false)
-            return true
-        }
-        return super.onKeyUp(keyCode, event)
+        return super.dispatchKeyEvent(event)
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        if (model.activeDevice != null && event.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK)) {
-            val axisX = event.getAxisValue(android.view.MotionEvent.AXIS_X)
-            val axisY = event.getAxisValue(android.view.MotionEvent.AXIS_Y)
-            val hatX = event.getAxisValue(android.view.MotionEvent.AXIS_HAT_X)
-            val hatY = event.getAxisValue(android.view.MotionEvent.AXIS_HAT_Y)
-            sendAnalogMovement(axisX + hatX, axisY + hatY)
+        if (model.activeDevice != null && event.action == MotionEvent.ACTION_MOVE && event.isFromSource(InputDevice.SOURCE_JOYSTICK)) {
+            selectController(event.deviceId)
+            fun stick(axis: Int): Float {
+                val value = event.getAxisValue(axis)
+                val flat = event.device?.getMotionRange(axis, event.source)?.flat ?: .1f
+                return if (kotlin.math.abs(value) <= flat) 0f else value.coerceIn(-1f, 1f)
+            }
+            axes[0] = stick(MotionEvent.AXIS_X)
+            axes[1] = stick(MotionEvent.AXIS_Y)
+            axes[2] = stick(if (event.device?.getMotionRange(MotionEvent.AXIS_Z, event.source) != null) MotionEvent.AXIS_Z else MotionEvent.AXIS_RX)
+            axes[3] = stick(if (event.device?.getMotionRange(MotionEvent.AXIS_RZ, event.source) != null) MotionEvent.AXIS_RZ else MotionEvent.AXIS_RY)
+            val hatX = stick(MotionEvent.AXIS_HAT_X)
+            val hatY = stick(MotionEvent.AXIS_HAT_Y)
+            hat[0] = if (hatY < -.5f) 1f else 0f
+            hat[1] = if (hatY > .5f) 1f else 0f
+            hat[2] = if (hatX < -.5f) 1f else 0f
+            hat[3] = if (hatX > .5f) 1f else 0f
+            triggers[0] = maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE)).coerceIn(0f, 1f)
+            triggers[1] = maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS)).coerceIn(0f, 1f)
+            sendController()
             return true
         }
         return super.dispatchGenericMotionEvent(event)
     }
 
-    private fun sendAnalogMovement(x: Float, y: Float) {
-        if (kotlin.math.abs(x) > 0.12f || kotlin.math.abs(y) > 0.12f) {
-            model.sendAnalogStick(x.coerceIn(-1f, 1f), y.coerceIn(-1f, 1f))
-        } else {
-            model.sendAnalogStick(0f, 0f)
-        }
+    private fun sendController() {
+        val report = buttons.copyOf()
+        hat.forEachIndexed { index, value -> report[index + 12] = maxOf(report[index + 12], value) }
+        triggers.forEachIndexed { index, value -> report[index + 6] = maxOf(report[index + 6], value) }
+        model.sendGamepad(axes, report)
     }
 
-    private fun androidCodeForKey(keyCode: Int): String? = when (keyCode) {
-        android.view.KeyEvent.KEYCODE_DPAD_UP -> "ArrowUp"
-        android.view.KeyEvent.KEYCODE_DPAD_DOWN -> "ArrowDown"
-        android.view.KeyEvent.KEYCODE_DPAD_LEFT -> "ArrowLeft"
-        android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> "ArrowRight"
-        android.view.KeyEvent.KEYCODE_BUTTON_A -> "KeyJ"
-        android.view.KeyEvent.KEYCODE_BUTTON_B -> "KeyK"
-        android.view.KeyEvent.KEYCODE_BUTTON_X -> "KeyU"
-        android.view.KeyEvent.KEYCODE_BUTTON_Y -> "KeyI"
-        android.view.KeyEvent.KEYCODE_BUTTON_L1 -> "KeyQ"
-        android.view.KeyEvent.KEYCODE_BUTTON_R1 -> "KeyE"
-        android.view.KeyEvent.KEYCODE_BUTTON_START -> "Enter"
-        android.view.KeyEvent.KEYCODE_BUTTON_SELECT -> "Escape"
+    private fun selectController(id: Int) {
+        if (id == controllerId) return
+        releaseController()
+        controllerId = id
+    }
+
+    private fun releaseController() {
+        if (controllerId < 0) return
+        controllerId = -1
+        axes.fill(0f)
+        buttons.fill(0f)
+        hat.fill(0f)
+        triggers.fill(0f)
+        sendController()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) releaseController()
+    }
+
+    override fun onInputDeviceAdded(deviceId: Int) = Unit
+    override fun onInputDeviceChanged(deviceId: Int) = Unit
+    override fun onInputDeviceRemoved(deviceId: Int) {
+        if (controllerId == deviceId) releaseController()
+    }
+
+    override fun onDestroy() {
+        getSystemService(InputManager::class.java).unregisterInputDeviceListener(this)
+        super.onDestroy()
+    }
+
+    private fun gamepadButton(keyCode: Int): Int? = when (keyCode) {
+        KeyEvent.KEYCODE_BUTTON_A -> 0
+        KeyEvent.KEYCODE_BUTTON_B -> 1
+        KeyEvent.KEYCODE_BUTTON_X -> 2
+        KeyEvent.KEYCODE_BUTTON_Y -> 3
+        KeyEvent.KEYCODE_BUTTON_L1 -> 4
+        KeyEvent.KEYCODE_BUTTON_R1 -> 5
+        KeyEvent.KEYCODE_BUTTON_L2 -> 6
+        KeyEvent.KEYCODE_BUTTON_R2 -> 7
+        KeyEvent.KEYCODE_BUTTON_SELECT -> 8
+        KeyEvent.KEYCODE_BUTTON_START -> 9
+        KeyEvent.KEYCODE_BUTTON_THUMBL -> 10
+        KeyEvent.KEYCODE_BUTTON_THUMBR -> 11
+        KeyEvent.KEYCODE_DPAD_UP -> 12
+        KeyEvent.KEYCODE_DPAD_DOWN -> 13
+        KeyEvent.KEYCODE_DPAD_LEFT -> 14
+        KeyEvent.KEYCODE_DPAD_RIGHT -> 15
+        KeyEvent.KEYCODE_BUTTON_MODE -> 16
         else -> null
     }
 }
@@ -184,10 +245,30 @@ private fun ReflexApplication(model: ReflexViewModel, activity: MainActivity) {
 
 @Composable
 private fun LoginScreen(model: ReflexViewModel) {
+    var showDiscovery by rememberSaveable { mutableStateOf(false) }
+    if (showDiscovery) {
+        AlertDialog(
+            onDismissRequest = { showDiscovery = false },
+            title = { Text("局域网服务器") },
+            confirmButton = { TextButton(onClick = { showDiscovery = false }) { Text("关闭") } },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(model.discoveryStatus)
+                    model.localServers.forEach { server ->
+                        TextButton(onClick = {
+                            model.serverUrl = server.url
+                            model.password = ""
+                            showDiscovery = false
+                        }) { Text("${server.name}\n${server.url}") }
+                    }
+                }
+            }
+        )
+    }
     Surface(color = ReflexBackground) {
         Column(
             modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()
-                .padding(horizontal = 22.dp).padding(top = 34.dp, bottom = 20.dp),
+                .verticalScroll(rememberScrollState()).padding(horizontal = 22.dp).padding(top = 20.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.Center
         ) {
             Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(ReflexSurface)
@@ -222,7 +303,7 @@ private fun LoginScreen(model: ReflexViewModel) {
                 PrimaryButton(text = if (model.busy) "正在登录…" else "登录", enabled = !model.busy) {
                     model.signIn()
                 }
-                Spacer(Modifier.height(17.dp))
+                TextButton(onClick = { showDiscovery = true; model.discoverServers() }, enabled = !model.busy) { Text("搜索局域网服务器") }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StatusDot(ReflexGreen)
                     Text("Android 仅接收音视频并发送控制输入", color = ReflexMuted, fontSize = 10.sp)
@@ -275,6 +356,10 @@ private fun DeviceDirectory(model: ReflexViewModel) {
             Text(model.errorMessage, color = ReflexRed, fontSize = 11.sp)
             Spacer(Modifier.height(7.dp))
         }
+        if (model.wakeStatus.isNotBlank()) {
+            Text(model.wakeStatus, color = ReflexMuted, fontSize = 11.sp)
+            Spacer(Modifier.height(7.dp))
+        }
         if (model.devices.isEmpty()) {
             EmptyCard(title = "还没有已登记设备", message = "在 Windows 或 Linux 主机启动 Reflex Host 后，设备会显示在这里。")
         } else {
@@ -287,6 +372,30 @@ private fun DeviceDirectory(model: ReflexViewModel) {
 
 @Composable
 private fun DeviceCard(device: ReflexDevice, model: ReflexViewModel) {
+    var configureWake by remember { mutableStateOf(false) }
+    var wakeAddress by remember { mutableStateOf("") }
+    var wakeError by remember { mutableStateOf(false) }
+    var hasWakeAddress by remember { mutableStateOf(model.wakeAddress(device.id).isNotEmpty()) }
+    if (configureWake) {
+        AlertDialog(
+            onDismissRequest = { configureWake = false },
+            title = { Text("网络唤醒") },
+            text = {
+                OutlinedTextField(value = wakeAddress, onValueChange = { wakeAddress = it; wakeError = false },
+                    label = { Text("设备 MAC 地址") }, singleLine = true, isError = wakeError,
+                    supportingText = { Text(if (wakeError) "请输入有效的 MAC 地址。" else "清空 MAC 地址可移除唤醒配置。") })
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (model.configureWake(device.id, wakeAddress)) {
+                        hasWakeAddress = wakeAddress.isNotBlank()
+                        configureWake = false
+                    } else wakeError = true
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { configureWake = false }) { Text("取消") } }
+        )
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = ReflexSurface),
@@ -302,8 +411,19 @@ private fun DeviceCard(device: ReflexDevice, model: ReflexViewModel) {
                 Spacer(Modifier.height(3.dp))
                 Text("${device.platform} · ${if (device.status == "online") "在线" else "离线"} · ${device.owner}", color = ReflexMuted, fontSize = 10.sp, maxLines = 1)
             }
-            PrimaryButton(text = if (model.busy) "连接中" else "连接", enabled = !model.busy && device.status == "online", compact = true) {
-                model.connectTo(device)
+            Column(horizontalAlignment = Alignment.End) {
+                if (device.status == "online") {
+                    PrimaryButton(text = if (model.busy) "连接中" else "连接", enabled = !model.busy, compact = true) {
+                        model.connectTo(device)
+                    }
+                } else if (hasWakeAddress) {
+                    PrimaryButton(text = "唤醒", compact = true) { model.wakeDevice(device.id) }
+                }
+                TextButton(onClick = {
+                    wakeAddress = model.wakeAddress(device.id)
+                    wakeError = false
+                    configureWake = true
+                }) { Text("唤醒设置", fontSize = 11.sp) }
             }
         }
     }
@@ -313,6 +433,8 @@ private fun DeviceCard(device: ReflexDevice, model: ReflexViewModel) {
 private fun ActiveStream(model: ReflexViewModel, activity: MainActivity) {
     var showControls by remember { mutableStateOf(false) }
     var showStats by rememberSaveable(model.activeDevice?.id) { mutableStateOf(false) }
+    var showTools by rememberSaveable(model.activeDevice?.id) { mutableStateOf(false) }
+    if (showTools) SessionToolsDialog(model) { showTools = false }
     val window = activity.window
     DisposableEffect(activity) {
         val previousOrientation = activity.requestedOrientation
@@ -353,6 +475,10 @@ private fun ActiveStream(model: ReflexViewModel, activity: MainActivity) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(model.connectionState, modifier = Modifier.background(ReflexBackground.copy(alpha = .8f), CircleShape).padding(horizontal = 7.dp, vertical = 5.dp), color = ReflexText, fontSize = 11.sp)
                     FilledTonalButton(
+                        onClick = { showTools = true },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 9.dp)
+                    ) { Text("工具", fontSize = 12.sp) }
+                    FilledTonalButton(
                         onClick = { showStats = !showStats },
                         modifier = Modifier.semantics { selected = showStats },
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 9.dp)
@@ -374,6 +500,70 @@ private fun ActiveStream(model: ReflexViewModel, activity: MainActivity) {
 }
 
 @Composable
+private fun SessionToolsDialog(model: ReflexViewModel, dismiss: () -> Unit) {
+    val tools = model.tools
+    LaunchedEffect(tools) { tools.requestOptions() }
+    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+    val chooseFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(tools::sendFile) }
+    val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream"), tools::saveFile)
+    val presets = listOf(
+        "跟随主机" to StreamQuality(),
+        "低延迟" to StreamQuality(720, 60, 6),
+        "均衡" to StreamQuality(1080, 30, 10),
+        "省流量" to StreamQuality(480, 24, 3)
+    )
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("串流工具") },
+        confirmButton = { TextButton(onClick = dismiss) { Text("完成") } },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("画质预设", fontWeight = FontWeight.Bold)
+                presets.chunked(2).forEach { row ->
+                    Row {
+                        row.forEach { (name, quality) ->
+                            TextButton(onClick = { model.selectQuality(quality) }) {
+                                Text(if (model.quality == quality) "✓ $name" else name)
+                            }
+                        }
+                    }
+                }
+                if (model.qualityStatus.isNotBlank()) Text(model.qualityStatus)
+                if (tools.status.isNotBlank()) Text(tools.status)
+                if (tools.clipboardEnabled) {
+                    Text("文本剪贴板", fontWeight = FontWeight.Bold)
+                    OutlinedTextField(value = tools.clipboardText, onValueChange = { tools.clipboardText = it.take(16_000) },
+                        modifier = Modifier.fillMaxWidth(), maxLines = 3, label = { Text("剪贴板文本") })
+                    Row {
+                        TextButton(onClick = tools::requestClipboard) { Text("读取主机") }
+                        TextButton(onClick = tools::sendClipboard) { Text("发给主机") }
+                    }
+                    TextButton(onClick = { clipboard.setPrimaryClip(ClipData.newPlainText("Reflex", tools.clipboardText)) },
+                        enabled = tools.clipboardText.isNotEmpty()) { Text("复制到本机") }
+                }
+                if (tools.sources.isNotEmpty()) {
+                    Text("采集来源", fontWeight = FontWeight.Bold)
+                    for (source in tools.sources) {
+                        TextButton(onClick = { tools.setSource(source.id) }, enabled = source.id != tools.selectedSource) {
+                            Text(source.name)
+                        }
+                    }
+                }
+                if (tools.filesEnabled) {
+                    Text("文件传输 · 16 MiB", fontWeight = FontWeight.Bold)
+                    TextButton(onClick = { chooseFile.launch(arrayOf("*/*")) }, enabled = !tools.sending) { Text("选择文件") }
+                    tools.receivedName?.let { name ->
+                        TextButton(onClick = { saveFile.launch(name) }) { Text("保存 $name") }
+                        TextButton(onClick = { tools.saveFile(null) }) { Text("拒绝文件") }
+                    }
+                }
+                if (!tools.clipboardEnabled && !tools.filesEnabled) Text("剪贴板和文件需在推流主机上启用。")
+            }
+        }
+    )
+}
+
+@Composable
 private fun StreamStatsOverlay(model: ReflexViewModel, activity: MainActivity) {
     var stats by remember(model.connectionState) { mutableStateOf<StreamStats?>(null) }
     LaunchedEffect(model.connectionState, activity) {
@@ -391,6 +581,9 @@ private fun StreamStatsOverlay(model: ReflexViewModel, activity: MainActivity) {
     val fps = stats?.framesPerSecond?.roundToInt()?.toString() ?: "—"
     val bitrate = stats?.videoMbps?.let { "%.1f".format(java.util.Locale.getDefault(), it) } ?: "—"
     val rtt = stats?.roundTripMs?.roundToInt()?.toString() ?: "—"
+    val jitter = stats?.jitterMs?.roundToInt()?.toString() ?: "—"
+    val lost = stats?.packetLossPercent?.let { "%.1f".format(it) } ?: "—"
+    val decode = stats?.decodeMs?.let { "%.1f".format(it) } ?: "—"
     val route = when (stats?.route) {
         StreamRoute.DIRECT -> "直连"
         StreamRoute.RELAY -> "TURN 中继"
@@ -402,7 +595,8 @@ private fun StreamStatsOverlay(model: ReflexViewModel, activity: MainActivity) {
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Text("$resolution  ·  $fps FPS  ·  $bitrate Mbps", color = ReflexText, fontSize = 11.sp)
-        Text("$route  ·  $rtt ms RTT", color = ReflexText, fontSize = 11.sp)
+        Text("$route ${stats?.protocol?.uppercase().orEmpty()}  ·  $rtt ms RTT", color = ReflexText, fontSize = 11.sp)
+        Text("丢包 $lost%  ·  抖动 $jitter ms  ·  解码 $decode ms", color = ReflexText, fontSize = 11.sp)
     }
 }
 

@@ -26,6 +26,9 @@ body.authenticated .auth-overlay { display:none; }
 .login-card label { display:block; margin:13px 0 7px; color:#c3c6d0; font-size:10px; }
 .login-card input { width:100%; height:40px; padding:0 12px; color:#eeeef4; outline:0; border:1px solid #ffffff16; border-radius:7px; background:#0c0e14; font-size:12px; }
 .login-card input:focus { border-color:#a88af86b; box-shadow:0 0 0 3px #a88af814; }
+.login-card #discover-servers { margin-top:8px; }
+.login-card #discovered-servers { display:block; width:100%; margin-top:8px; padding:8px; border:1px solid #ffffff16; border-radius:6px; background:#0c0e14; color:#eeeef4; }
+.login-card #discovery-status { display:block; margin-top:4px; color:#b5b9c6; }
 .login-card .console-toggle { display:flex; align-items:center; gap:8px; margin-top:17px; color:#989daa; cursor:pointer; }.console-toggle input { width:14px; height:14px; accent-color:#9172ef; }.console-toggle span { font-size:9px; }
 .form-error { min-height:16px; margin:6px 0 4px; color:#ff929a; font-size:9px; }
 .primary-button { position:relative; display:flex; width:100%; height:41px; align-items:center; justify-content:center; gap:8px; margin-top:2px; color:white; border:1px solid #b29aff55; border-radius:7px; background:linear-gradient(105deg,#8c6bf0,#7658dc); box-shadow:0 5px 19px #8062ef35,inset 0 1px #ffffff27; font-size:11px; font-weight:600; cursor:pointer; }
