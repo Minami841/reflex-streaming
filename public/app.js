@@ -12,6 +12,7 @@ const accountName = document.querySelector('#account-name');
 const logoutButton = document.querySelector('#logout-button');
 const streamStage = document.querySelector('#stream-stage');
 const video = document.querySelector('#remote-video');
+const localPointer = document.querySelector('#local-pointer');
 const stageTitle = document.querySelector('#stage-title');
 const stageMessage = document.querySelector('#stage-message');
 const connectionState = document.querySelector('#connection-state');
@@ -46,6 +47,9 @@ let inputActions;
 let inputAllowed = true;
 let activeKeys = new Set();
 const activeButtons = new Set();
+let localPointerPosition;
+let activePointerId;
+let pointerInputSequence = 0;
 let gamepadSnapshot = '';
 let gamepadFrame = 0;
 let statsTimer;
@@ -170,25 +174,55 @@ document.querySelector('#fullscreen-button').addEventListener('click', async () 
 streamStage.addEventListener('pointerdown', (event) => {
   if (!inputAllowed || qualityDialog.open || toolsDialog.open || event.target.closest('.stage-controls, dialog')) return;
   streamStage.focus({ preventScroll: true });
-  if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && event.pointerType === 'mouse') {
-    streamStage.requestPointerLock?.();
-  }
+  const position = pointerPosition(event);
+  updateLocalPointer(position);
+  activePointerId = event.pointerId;
+  try { streamStage.setPointerCapture(event.pointerId); } catch {}
   activeButtons.add(event.button);
-  sendInput('actions', { type: 'pointer', phase: 'down', ...pointerPosition(event), button: event.button });
+  sendInput('actions', {
+    type: 'pointer', phase: 'down', ...position, button: event.button, sequence: ++pointerInputSequence
+  });
 });
 
 window.addEventListener('pointerup', (event) => {
-  if (activeButtons.delete(event.button)) sendInput('actions', { type: 'pointer', phase: 'up', ...pointerPosition(event), button: event.button });
+  if (!activeButtons.delete(event.button)) return;
+  const position = inputAllowed ? pointerPosition(event) : localPointerPosition;
+  if (position) {
+    updateLocalPointer(position);
+    sendInput('actions', {
+      type: 'pointer', phase: 'up', ...position, button: event.button, sequence: ++pointerInputSequence
+    });
+  }
+  if (activeButtons.size === 0) activePointerId = undefined;
 });
-window.addEventListener('pointercancel', releaseInputs);
+streamStage.addEventListener('lostpointercapture', () => {
+  if (activePointerId !== undefined && !activeButtons.size) activePointerId = undefined;
+});
+window.addEventListener('pointercancel', () => {
+  releaseInputs();
+  hideLocalPointer();
+});
 
 streamStage.addEventListener('pointermove', (event) => {
-  if (!inputAllowed || qualityDialog.open || toolsDialog.open || event.target.closest('.stage-controls, dialog')) return;
-  if (document.pointerLockElement === streamStage) {
-    sendInput('motion', { type: 'pointer-motion', dx: event.movementX, dy: event.movementY });
+  if (event.target.closest('.stage-controls, dialog')) {
+    hideLocalPointer();
     return;
   }
-  if (event.buttons !== 0) sendInput('motion', { type: 'pointer-motion', ...pointerPosition(event) });
+  if (!inputAllowed || qualityDialog.open || toolsDialog.open) return;
+  const position = pointerPosition(event);
+  updateLocalPointer(position);
+  sendInput('motion', {
+    type: 'pointer-motion', ...position, sequence: ++pointerInputSequence
+  });
+});
+
+streamStage.addEventListener('pointerleave', (event) => {
+  if (event.pointerId !== activePointerId) hideLocalPointer();
+});
+
+streamStage.addEventListener('pointerenter', (event) => {
+  if (!inputAllowed || inputActions?.readyState !== 'open' || event.target.closest('.stage-controls, dialog')) return;
+  updateLocalPointer(pointerPosition(event));
 });
 
 streamStage.addEventListener('wheel', (event) => {
@@ -213,11 +247,9 @@ window.addEventListener('keyup', (event) => {
 window.addEventListener('blur', () => {
   releaseInputs();
   stopGamepadPolling();
+  hideLocalPointer();
 });
 window.addEventListener('focus', startGamepadPolling);
-document.addEventListener('pointerlockchange', () => {
-  if (document.pointerLockElement !== streamStage) releaseInputs();
-});
 window.addEventListener('gamepadconnected', startGamepadPolling);
 
 function openViewerDialog(dialog) {
@@ -261,9 +293,9 @@ function bindSessionTools(connection) {
         sourceSelect.disabled = switchSource.disabled = !sourceSelect.options.length;
         inputAllowed = message.controllable !== false;
         if (!inputAllowed) {
-          if (document.pointerLockElement) document.exitPointerLock();
           releaseInputs();
           stopGamepadPolling();
+          hideLocalPointer();
           toolsStatus.textContent = '当前采集来源仅观看。';
         } else startGamepadPolling();
       } else if (message?.type === 'tools:status') {
@@ -675,6 +707,19 @@ function sendInput(channel, payload) {
 }
 
 function pointerPosition(event) {
+  return pointerPositionFromPoint(event.clientX, event.clientY);
+}
+
+function pointerPositionFromPoint(clientX, clientY) {
+  const content = videoContentBounds();
+  if (!content.width || !content.height) return { x: 0.5, y: 0.5 };
+  return {
+    x: Math.max(0, Math.min(1, (clientX - content.left) / content.width)),
+    y: Math.max(0, Math.min(1, (clientY - content.top) / content.height))
+  };
+}
+
+function videoContentBounds() {
   const bounds = video.getBoundingClientRect();
   const videoRatio = video.videoWidth && video.videoHeight ? video.videoWidth / video.videoHeight : bounds.width / bounds.height;
   const containerRatio = bounds.width / bounds.height;
@@ -682,10 +727,23 @@ function pointerPosition(event) {
   const height = containerRatio > videoRatio ? bounds.height : bounds.width / videoRatio;
   const left = bounds.left + (bounds.width - width) / 2;
   const top = bounds.top + (bounds.height - height) / 2;
-  return {
-    x: Math.max(0, Math.min(1, (event.clientX - left) / width)),
-    y: Math.max(0, Math.min(1, (event.clientY - top) / height))
-  };
+  return { left, top, width, height };
+}
+
+function updateLocalPointer(position) {
+  if (!inputAllowed || inputActions?.readyState !== 'open' || !position) return hideLocalPointer();
+  localPointerPosition = position;
+  const content = videoContentBounds();
+  const stageBounds = streamStage.getBoundingClientRect();
+  localPointer.style.left = `${content.left - stageBounds.left + position.x * content.width - 2}px`;
+  localPointer.style.top = `${content.top - stageBounds.top + position.y * content.height - 2}px`;
+  localPointer.hidden = false;
+  streamStage.classList.add('local-pointer-visible');
+}
+
+function hideLocalPointer() {
+  localPointer.hidden = true;
+  streamStage.classList.remove('local-pointer-visible');
 }
 
 function isControllingStage() {
@@ -695,8 +753,13 @@ function isControllingStage() {
 function releaseInputs() {
   for (const code of activeKeys) sendInput('actions', { type: 'key', phase: 'up', code });
   activeKeys.clear();
-  for (const button of activeButtons) sendInput('actions', { type: 'pointer', phase: 'up', button });
+  for (const button of activeButtons) {
+    sendInput('actions', {
+      type: 'pointer', phase: 'up', ...localPointerPosition, button, sequence: ++pointerInputSequence
+    });
+  }
   activeButtons.clear();
+  activePointerId = undefined;
 }
 
 function startGamepadPolling() {
@@ -878,6 +941,9 @@ function closePeerConnection() {
   toolsChannel = undefined;
   sessionFiles = undefined;
   inputAllowed = true;
+  activePointerId = undefined;
+  localPointerPosition = undefined;
+  hideLocalPointer();
   sourceSelect.replaceChildren();
   sourceSelect.disabled = switchSource.disabled = clipboardSend.disabled = clipboardGet.disabled = fileInput.disabled = true;
   clipboardText.value = '';

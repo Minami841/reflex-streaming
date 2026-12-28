@@ -111,6 +111,8 @@ On Windows and Linux hosts, open **串流质量** to choose **帧率优先** (de
 
 The viewers save quality per device and provide low latency, balanced, and bandwidth-saving presets. Open **串流工具** in a web or desktop viewer, or **统计** on Android, for path, protocol, RTT, jitter, loss, and decode statistics. Sessions retry up to four times after a connection interruption.
 
+Remote pointer feedback follows the viewer's local mouse and sends absolute display coordinates. Windows hides the streaming host cursor. Linux X11/XWayland hides it through XFixes so pointer feedback does not wait for an encoded video frame.
+
 The host can switch capture sources during a stream. Window capture is view-only. The host can enable remote monitor selection, clipboard exchange, and file transfers of up to 16 MiB. Desktop and Android clients can look for advertised Reflex LAN servers and send Wake-on-LAN packets to configured devices. [Session tools and Wake-on-LAN](README.zh-CN.md#串流工具与网络唤醒)
 
 ## Accounts and device directory

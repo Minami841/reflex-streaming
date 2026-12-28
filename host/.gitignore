@@ -1,2 +1,6 @@
 node_modules/
 dist/
+build/
+__pycache__/
+assets/app-icon-32.png
+assets/app-icon-256.png

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, safeStorage, screen, Tray } = require('electron');
+const { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeImage, safeStorage, screen, Tray } = require('electron');
 const { randomUUID } = require('node:crypto');
 const { isIP } = require('node:net');
 const os = require('node:os');
@@ -38,6 +38,7 @@ let sessionCookie;
 let activeViewerId;
 let pendingViewerId;
 let inputHelper;
+let cursorHelper;
 let reconnectTimer;
 let captureDisplay;
 let bonjour;
@@ -775,8 +776,9 @@ async function updateLinuxAutostart(enabled) {
 async function createTray() {
   if (tray) return;
   if (!app.isReady()) throw new Error('Tray is unavailable before the app is ready.');
-  const icon = await app.getFileIcon(app.getPath('exe'), { size: 'small' });
-  tray = new Tray(icon);
+  let icon = nativeImage.createFromPath(path.join(__dirname, 'assets', 'app-icon-32.png'));
+  if (icon.isEmpty()) icon = await app.getFileIcon(app.getPath('exe'), { size: 'small' });
+  tray = new Tray(process.platform === 'linux' ? icon.resize({ width: 22, height: 22 }) : icon);
   tray.setToolTip('Reflex');
   updateTrayMenu();
   tray.on('click', () => {
@@ -909,6 +911,7 @@ async function openViewer(deviceId) {
     viewerWindow = new BrowserWindow({
       width: 1200, height: 800, minWidth: 760, minHeight: 550, show: false,
       backgroundColor: '#0b0d12', autoHideMenuBar: true,
+      icon: path.join(__dirname, 'assets', 'app-icon-256.png'),
       webPreferences: {
         partition: 'persist:reflex-desktop-viewer', contextIsolation: true, sandbox: true,
         nodeIntegration: false, autoplayPolicy: 'no-user-gesture-required'
@@ -1079,6 +1082,7 @@ function startInputHelper() {
   let helper;
   let gamepadHelper;
   if (process.platform === 'linux') {
+    startLinuxCursorHider();
     helper = spawn(process.execPath, [path.join(__dirname, 'input-helper-linux.cjs')], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       stdio: ['pipe', 'ignore', 'pipe']
@@ -1146,7 +1150,10 @@ function startInputHelper() {
   currentHelper.on('exit', () => {
     clearTimeout(shutdownTimer);
     gamepadHelper?.stdin.end();
-    if (inputHelper === currentHelper) inputHelper = undefined;
+    if (inputHelper === currentHelper) {
+      inputHelper = undefined;
+      if (process.platform === 'linux') closeLinuxCursorHider();
+    }
   });
   currentHelper.stopGracefully = () => {
     if (currentHelper.exitCode !== null || currentHelper.killed) return;
@@ -1167,9 +1174,51 @@ function getHostPlatform() {
 }
 
 function closeInputHelper() {
-  if (!inputHelper) return;
-  inputHelper.stopGracefully?.();
-  inputHelper = undefined;
+  if (inputHelper) {
+    inputHelper.stopGracefully?.();
+    inputHelper = undefined;
+  }
+  closeLinuxCursorHider();
+}
+
+function closeLinuxCursorHider() {
+  if (!cursorHelper) return;
+  const currentCursorHelper = cursorHelper;
+  cursorHelper = undefined;
+  if (currentCursorHelper.exitCode === null && !currentCursorHelper.killed) {
+    currentCursorHelper.stdin.end();
+    const shutdownTimer = setTimeout(() => {
+      if (currentCursorHelper.exitCode === null) currentCursorHelper.kill();
+    }, 1500);
+    shutdownTimer.unref();
+    currentCursorHelper.once('exit', () => clearTimeout(shutdownTimer));
+  }
+}
+
+function startLinuxCursorHider() {
+  const helperPath = path.join(app.isPackaged ? process.resourcesPath : __dirname, 'cursor-helper-linux.py');
+  const helper = spawn('/usr/bin/python3', [helperPath], { stdio: ['pipe', 'pipe', 'pipe'] });
+  cursorHelper = helper;
+  helper.stdin.on('error', () => {});
+  helper.stdout.on('data', (message) => {
+    if (cursorHelper === helper && message.toString().includes('CURSOR_HIDDEN')) {
+      void appendFile(path.join(app.getPath('userData'), 'host-stream.log'),
+        `${new Date().toISOString()} Linux remote pointer hidden during control.\n`).catch(() => {});
+    }
+  });
+  helper.stderr.on('data', (message) => {
+    if (cursorHelper === helper) {
+      const entry = message.toString().trim().replace(/[\r\n\u0000-\u001f]+/g, ' ').slice(0, 1000);
+      void appendFile(path.join(app.getPath('userData'), 'host-stream.log'),
+        `${new Date().toISOString()} Linux cursor helper. ${entry}\n`).catch(() => {});
+    }
+  });
+  helper.on('error', () => {
+    if (cursorHelper === helper) cursorHelper = undefined;
+  });
+  helper.on('exit', () => {
+    if (cursorHelper === helper) cursorHelper = undefined;
+  });
 }
 
 function closeSocket() {
@@ -1205,6 +1254,7 @@ function createWindow({ showOnReady = true } = {}) {
     show: false,
     backgroundColor: '#0b0d12',
     title: 'Reflex',
+    icon: path.join(__dirname, 'assets', 'app-icon-256.png'),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

@@ -8,8 +8,23 @@ const gamepadButtons = [
 function createInputRouter(write, writeGamepad = () => false) {
   const keyboardKeys = new Set();
   let controllerKeys = new Set();
+  let lastPointerSequence = 0;
+  let latestPointerMotion;
 
   return (input) => {
+    if ((input.type === 'pointer' || input.type === 'pointer-motion') && Number.isSafeInteger(input.sequence)) {
+      if (input.type === 'pointer-motion') {
+        if (input.sequence <= lastPointerSequence) return;
+        lastPointerSequence = input.sequence;
+        latestPointerMotion = input;
+        write(input);
+        return;
+      }
+      lastPointerSequence = Math.max(lastPointerSequence, input.sequence);
+      write(input);
+      if (latestPointerMotion && latestPointerMotion.sequence > input.sequence) write(latestPointerMotion);
+      return;
+    }
     if (input.type === 'gamepad-state') {
       const nextKeys = writeGamepad(normalizeGamepad(input)) ? new Set() : keysForGamepad(input);
       for (const code of controllerKeys) {

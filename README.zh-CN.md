@@ -21,7 +21,7 @@ Windows、Linux 和 Android 安装包可从 [GitHub Releases](https://github.com
 安装 Debian 或 Ubuntu 包：
 
 ```sh
-sudo apt install ./Reflex-0.1.4-linux-amd64.deb
+sudo apt install ./Reflex-0.1.5-linux-amd64.deb
 ```
 
 启动应用菜单中的 Reflex，或运行 `reflex`。需要使用 X11/XWayland 输入注入时，安装包会安装 `xdotool`。Wayland 桌面采集依赖桌面提供 PipeWire 门户。
@@ -121,6 +121,7 @@ Web、Windows、Linux 和 Android 可以传递一个标准手柄的双摇杆、�
 ## 串流工具与网络唤醒
 
 - 已获准的串流遇到网络中断时会自动重连，最多尝试四次。手动断开和主机主动结束会回到设备列表。来自其他账号的连接仍按主机的审批设置处理。
+- 远程鼠标使用观看端本地指针即时显示并发送屏幕坐标。Windows 会隐藏推流主机指针；Linux X11/XWayland 使用 XFixes 隐藏捕获画面里的主机指针。这样鼠标跟手不会等待编码视频帧。
 - Web 和桌面观看窗口在 **串流工具** 查看连接诊断，Android 在 **统计** 查看。包含 WebRTC 直连或 TURN 中继、协议、RTT、丢包、抖动和解码耗时。
 - 在 Windows 或 Linux **采集来源** 中选择显示器或窗口，串流中可以更换来源。窗口共享为仅观看模式。主机勾选 **允许观看者切换显示器** 后，观看端可切换显示器。
 - 主机分别打开剪贴板和文件开关后，观看端可手动交换文本和文件。每个文件最多 16 MiB，接收方选择保存位置。Web 和桌面观看窗口使用下载按钮，Android 使用系统文件选择器。接收工具与画质控制需要同时更新 Web 服务和桌面推流主机。

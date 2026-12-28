@@ -72,11 +72,13 @@
           </section>
 
           <section class="host-grid">
-            <article class="preview-card">
+            <article class="session-card">
               <div class="preview-top"><span class="preview-label"><i id="preview-dot"></i><span id="preview-status">等待连接</span></span><button class="stop-button" id="stop-button" type="button" hidden>结束串流</button></div>
-              <video id="host-preview" autoplay muted playsinline></video>
-              <div class="preview-empty" id="preview-empty"><div class="display-icon"><svg viewBox="0 0 40 40"><rect x="5" y="7" width="30" height="21" rx="3"/><path d="M14 34h12M20 28v6"/><path d="m17 14 8 4-8 4v-8Z" fill="currentColor" stroke="none"/></svg></div><h2 id="preview-title">桌面尚未发布</h2><p id="preview-message">设备上线后会在这里显示串流状态。</p></div>
-              <div class="preview-footer"><span id="host-device-name">离线</span><span class="stream-metrics"><span id="host-resolution">—</span><i></i><span id="host-fps">— FPS</span></span></div>
+              <div class="session-state" id="session-state" aria-live="polite">
+                <div class="display-icon" aria-hidden="true"><svg viewBox="0 0 40 40"><rect x="5" y="7" width="30" height="21" rx="3"/><path d="M14 34h12M20 28v6"/></svg></div>
+                <h2 id="preview-title">桌面尚未发布</h2>
+                <p id="preview-message">设备上线后会在这里显示串流状态。</p>
+              </div>
             </article>
 
             <aside class="request-card">

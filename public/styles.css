@@ -76,6 +76,11 @@ h1 { margin: 9px 0 5px; font-size: 28px; font-weight: 600; letter-spacing: -.7px
 .stream-stage { position: relative; overflow: hidden; min-height: 386px; aspect-ratio: 16 / 9; border: 1px solid #ffffff13; border-radius: 11px; outline: none; background: radial-gradient(ellipse at 48% 48%, #1d1c2d 0%, #11131d 35%, #0d1017 72%); box-shadow: 0 16px 50px #00000022; }
 #remote-video { position: absolute; inset: 0; width: 100%; height: 100%; background: #090a0e; object-fit: contain; opacity: 0; transition: opacity .25s ease; }
 .stream-stage.has-video #remote-video { opacity: 1; }
+.stream-stage.local-pointer-visible #remote-video { cursor: none; }
+.local-pointer { position: absolute; z-index: 1; width: 22px; height: 29px; overflow: visible; pointer-events: none; }
+.local-pointer[hidden] { display: none; }
+.local-pointer svg { display: block; width: 22px; height: 29px; overflow: visible; filter: drop-shadow(0 1px 1px #000b); }
+.local-pointer path { fill: #fff; stroke: #11131a; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .stage-shade { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, #08091059 0%, transparent 25%, transparent 72%, #080910bf 100%); }
 .stage-topline, .stage-footer { position: absolute; z-index: 2; right: 15px; left: 15px; display: flex; align-items: center; justify-content: space-between; }
 .stage-topline { top: 14px; }

@@ -13,6 +13,7 @@ public static class ReflexInput {
   [DllImport("user32.dll", SetLastError=true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
   [DllImport("user32.dll")] public static extern bool SetPhysicalCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern int ShowCursor(bool show);
   public const uint INPUT_MOUSE=0, INPUT_KEYBOARD=1, KEYEVENTF_KEYUP=2, MOUSEEVENTF_LEFTDOWN=2, MOUSEEVENTF_LEFTUP=4, MOUSEEVENTF_RIGHTDOWN=8, MOUSEEVENTF_RIGHTUP=16, MOUSEEVENTF_MIDDLEDOWN=32, MOUSEEVENTF_MIDDLEUP=64, MOUSEEVENTF_MOVE=1, MOUSEEVENTF_WHEEL=0x0800;
   public static void Key(ushort key, bool down) { var input=new INPUT[1]; input[0].type=INPUT_KEYBOARD; input[0].U.ki.wVk=key; input[0].U.ki.dwFlags=down?0:KEYEVENTF_KEYUP; SendInput(1,input,Marshal.SizeOf(typeof(INPUT))); }
   public static void Mouse(uint flags) { Mouse(flags, 0, 0, 0); }
@@ -32,6 +33,11 @@ function Get-VirtualKey([string]$code, [string]$key) {
 
 $pressedKeys = [System.Collections.Generic.HashSet[int]]::new()
 $pressedButtons = [System.Collections.Generic.HashSet[int]]::new()
+$cursorHideCount = 0
+do {
+  $cursorHideCount += 1
+  $cursorDisplayCount = [ReflexInput]::ShowCursor($false)
+} while ($cursorDisplayCount -ge 0)
 $gamepad = $null
 $gamepadClient = $null
 $gamepadMasks = @(0x1000,0x2000,0x4000,0x8000,0x100,0x200,0,0,0x20,0x10,0x40,0x80,1,2,4,8,0x400)
@@ -134,3 +140,4 @@ if ($null -ne $gamepad) {
   $gamepad.Disconnect()
 }
 if ($null -ne $gamepadClient) { $gamepadClient.Dispose() }
+for ($index = 0; $index -lt $cursorHideCount; $index++) { [ReflexInput]::ShowCursor($true) | Out-Null }

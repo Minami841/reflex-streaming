@@ -9,8 +9,6 @@ const passwordInput = document.querySelector('#password');
 const keepConsoleVisibleInput = document.querySelector('#keep-console-visible');
 const autoStartInput = document.querySelector('#auto-start');
 const appShell = document.querySelector('#app-shell');
-const hostPreview = document.querySelector('#host-preview');
-const previewEmpty = document.querySelector('#preview-empty');
 const previewTitle = document.querySelector('#preview-title');
 const previewMessage = document.querySelector('#preview-message');
 const previewStatus = document.querySelector('#preview-status');
@@ -29,7 +27,6 @@ const platformLabel = document.querySelector('#platform-label');
 const audioDescription = document.querySelector('#audio-description');
 const hostPlatformFooter = document.querySelector('#host-platform-footer');
 const loginPlatformLabel = document.querySelector('#login-platform-label');
-const hostDeviceName = document.querySelector('#host-device-name');
 const detailDeviceName = document.querySelector('#detail-device-name');
 const detailOwner = document.querySelector('#detail-device-owner');
 const detailDeviceId = document.querySelector('#device-id');
@@ -544,7 +541,6 @@ function handleHostEvent(message) {
     void refreshDeviceList();
     currentDeviceName = message.device.name;
     deviceTitle.textContent = currentDeviceName;
-    hostDeviceName.textContent = currentDeviceName;
     detailDeviceName.textContent = currentDeviceName;
     detailOwner.textContent = `账户 · ${message.device.owner}`;
     detailDeviceId.textContent = message.device.id;
@@ -582,9 +578,9 @@ function handleHostEvent(message) {
     activeViewerId = message.viewerId;
     removeViewerRequest(message.viewerId);
     stopButton.hidden = false;
-    previewStatus.textContent = '正在串流';
+    previewStatus.textContent = '正在连接';
     previewDot.classList.add('online');
-    previewTitle.textContent = '正在发布桌面';
+    previewTitle.textContent = '正在建立串流';
     previewMessage.textContent = '正在建立媒体链路。';
     const { viewerId } = message;
     hostSignalQueue = startPublishing(viewerId, message.iceServers ?? hostIceServers).catch((error) => {
@@ -746,13 +742,7 @@ async function startPublishing(viewerId, iceServers) {
   currentSource = { ...source, controllable: selection.controllable };
   mediaStream = stream;
   monitorCapture(stream.getVideoTracks()[0], viewerId);
-  hostPreview.srcObject = mediaStream;
-  hostPreview.play().catch(() => {});
-  hostPreview.onresize = () => {
-    document.querySelector('#host-resolution').textContent = `${hostPreview.videoWidth}×${hostPreview.videoHeight}`;
-  };
-  document.querySelector('.preview-card').classList.add('has-video');
-  previewStatus.textContent = '正在串流';
+  previewStatus.textContent = '正在连接';
   previewDot.classList.add('online');
 
   const connection = new RTCPeerConnection({ iceServers });
@@ -783,8 +773,7 @@ async function startPublishing(viewerId, iceServers) {
   connection.addEventListener('connectionstatechange', () => {
     if (peerConnection !== connection) return;
     if (connection.connectionState === 'connected') {
-      previewTitle.textContent = '桌面正在串流';
-      previewMessage.textContent = currentSource?.controllable ? '观看者已连接，可以控制这台主机。' : '观看者已连接，当前采集来源仅观看。';
+      setViewerState(currentSource?.controllable);
     }
     if (['failed', 'closed'].includes(connection.connectionState)) {
       endActiveViewer('媒体链路已断开。', true, true);
@@ -796,19 +785,14 @@ async function startPublishing(viewerId, iceServers) {
       }, 5000);
     }
   });
-  const statsTimer = setInterval(async () => {
-    if (activeViewerId !== viewerId || peerConnection !== connection) {
-      clearInterval(statsTimer);
-      return;
-    }
-    const reports = await connection.getStats().catch(() => null);
-    if (!reports) return;
-    for (const report of reports.values()) {
-      if (report.type === 'outbound-rtp' && report.kind === 'video' && report.framesPerSecond != null) {
-        document.querySelector('#host-fps').textContent = `${Math.round(report.framesPerSecond)} FPS`;
-      }
-    }
-  }, 1200);
+}
+
+function setViewerState(controllable) {
+  previewStatus.textContent = '已连接';
+  previewTitle.textContent = controllable ? '正在被控制' : '正在被观看';
+  previewMessage.textContent = controllable
+    ? '远程设备已连接，可以控制本机桌面。'
+    : '当前共享窗口仅支持观看。';
 }
 
 function monitorCapture(track, viewerId) {
@@ -845,11 +829,10 @@ async function switchCapture(sourceId, persist) {
     mediaStream.removeTrack(previous);
     mediaStream.addTrack(nextTrack);
     for (const audio of mediaStream.getAudioTracks()) audio.enabled = source.kind === 'screen' && audioToggle.checked;
-    hostPreview.srcObject = mediaStream;
     previous.stop();
     monitorCapture(nextTrack, viewerId);
     nextTrack = undefined;
-    previewMessage.textContent = mapped.controllable ? '观看者已连接，可以控制这台主机。' : '当前采集来源仅观看。';
+    setViewerState(mapped.controllable);
     await applyEncoderSettings();
     await viewerTools?.announce();
     return { ok: true };
@@ -1004,8 +987,8 @@ function applyEncoderSettings(requestedQuality) {
     else delete encoding.maxFramerate;
     if (quality?.height) {
       const settings = sender.track.getSettings();
-      const width = settings.width || hostPreview.videoWidth;
-      const height = settings.height || hostPreview.videoHeight;
+      const width = settings.width || currentSource?.displaySize?.width;
+      const height = settings.height || currentSource?.displaySize?.height;
       if (!width || !height) throw new Error('Desktop capture dimensions are unavailable.');
       encoding.scaleResolutionDownBy = Math.max(1, Math.min(width, height) / quality.height,
         Math.max(width, height) / Math.round(quality.height * 16 / 9));
@@ -1036,10 +1019,8 @@ function endActiveViewer(message, notify = true, interrupted = false) {
   stopButton.hidden = true;
   previewStatus.textContent = '等待连接';
   previewDot.classList.remove('online');
-  previewDot.classList.remove('online');
   previewTitle.textContent = '桌面尚未发布';
   previewMessage.textContent = message || '设备在线，等待第一位观看者。';
-  document.querySelector('.preview-card').classList.remove('has-video');
 }
 
 function closePeerConnection() {
@@ -1058,13 +1039,9 @@ function closePeerConnection() {
   switchingSource = undefined;
   sendSessionFile.disabled = true;
   toolsStatus.textContent = '';
-  hostPreview.onresize = null;
   previousConnection?.close();
   for (const track of mediaStream?.getTracks() ?? []) track.stop();
   mediaStream = undefined;
-  hostPreview.srcObject = null;
-  document.querySelector('#host-resolution').textContent = '—';
-  document.querySelector('#host-fps').textContent = '— FPS';
 }
 
 function showHostError(message) {
@@ -1085,7 +1062,6 @@ function setStatus(state) {
   const label = labels[state] || '离线';
   sidebarText.textContent = label;
   topStatusText.textContent = label;
-  hostDeviceName.textContent = online ? currentDeviceName : label;
   sidebarDot.classList.toggle('online', online);
   topStatusDot.classList.toggle('online', online);
   document.querySelector('.connection-badge').classList.toggle('online', online);

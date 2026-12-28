@@ -161,8 +161,9 @@ test('keeps the web client receive-only and lists an empty device directory', as
   assert.deepEqual(await devicesResponse.json(), { devices: [] });
 });
 
-test('desktop hosts use the shared approval protocol and target each input session', async () => {
-  const [hostMain, hostRenderer, preload, windowsInputHelper, linuxInputHelper] = await Promise.all([
+test('desktop hosts stream without rendering a duplicate local preview', async () => {
+  const [hostPage, hostMain, hostRenderer, preload, windowsInputHelper, linuxInputHelper] = await Promise.all([
+    readFile(new URL('../host/index.html', import.meta.url), 'utf8'),
     readFile(new URL('../host/main.cjs', import.meta.url), 'utf8'),
     readFile(new URL('../host/renderer.js', import.meta.url), 'utf8'),
     readFile(new URL('../host/preload.cjs', import.meta.url), 'utf8'),
@@ -174,6 +175,10 @@ test('desktop hosts use the shared approval protocol and target each input sessi
   assert.match(hostMain, /type: 'host:register'[\s\S]*platform: getHostPlatform\(\)/);
   assert.match(hostMain, /if \(process\.platform === 'win32'\) return 'windows';[\s\S]*if \(process\.platform === 'linux'\) return 'linux';/);
   assert.match(hostMain, /input\?\.viewerId !== activeViewerId/);
+  assert.doesNotMatch(hostPage, /id="host-preview"/);
+  assert.doesNotMatch(hostRenderer, /hostPreview|connection\.getStats\(/);
+  assert.match(hostRenderer, /previewStatus\.textContent = '已连接'/);
+  assert.match(hostRenderer, /previewTitle\.textContent = controllable \? '正在被控制' : '正在被观看'/);
   assert.match(preload, /sendSignal: \(viewerId, signal\)/);
   assert.match(hostRenderer, /navigator\.mediaDevices\.getUserMedia\(constraints\)/);
   assert.match(hostRenderer, /chromeMediaSource: 'desktop'/);
@@ -220,6 +225,25 @@ test('preserves analog gamepad values and releases mapped keys when native forwa
   assert.deepEqual(events.map(({ code, phase }) => [code, phase]), [
     ['KeyA', 'down'], ['KeyJ', 'down'], ['ShiftLeft', 'down'],
     ['KeyA', 'up'], ['KeyJ', 'up'], ['ShiftLeft', 'up']
+  ]);
+});
+
+test('drops stale pointer motion without losing a newer position around a click', () => {
+  const events = [];
+  const route = inputRouter.createInputRouter((event) => events.push(event));
+
+  route({ type: 'pointer-motion', x: 0.2, y: 0.3, sequence: 11 });
+  route({ type: 'pointer-motion', x: 0.8, y: 0.9, sequence: 14 });
+  route({ type: 'pointer-motion', x: 0.2, y: 0.3, sequence: 11 });
+  route({ type: 'pointer', phase: 'down', x: 0.6, y: 0.7, button: 0, sequence: 12 });
+  route({ type: 'pointer', phase: 'up', x: 0.8, y: 0.9, button: 0, sequence: 15 });
+
+  assert.deepEqual(events, [
+    { type: 'pointer-motion', x: 0.2, y: 0.3, sequence: 11 },
+    { type: 'pointer-motion', x: 0.8, y: 0.9, sequence: 14 },
+    { type: 'pointer', phase: 'down', x: 0.6, y: 0.7, button: 0, sequence: 12 },
+    { type: 'pointer-motion', x: 0.8, y: 0.9, sequence: 14 },
+    { type: 'pointer', phase: 'up', x: 0.8, y: 0.9, button: 0, sequence: 15 }
   ]);
 });
 

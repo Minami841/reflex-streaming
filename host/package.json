@@ -1,13 +1,14 @@
 {
   "name": "reflex-desktop-host",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "description": "Reflex remote desktop streaming for Windows and Linux",
   "author": "Reflex",
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "dist:win": "electron-builder --win --x64",
+    "icons:generate": "electron ../scripts/generate-icons.cjs",
+    "dist:win": "pnpm icons:generate && electron-builder --win --x64",
     "dist:linux": "sh ../scripts/package-linux.sh"
   },
   "engines": {
@@ -36,7 +37,7 @@
       {
         "from": ".",
         "to": "host",
-        "filter": ["*.cjs", "index.html", "renderer.js", "renderer.css", "fonts/**"]
+        "filter": ["*.cjs", "index.html", "renderer.js", "renderer.css", "fonts/**", "assets/**"]
       },
       {
         "from": "../public",
@@ -50,6 +51,9 @@
       },
       {
         "from": "gamepad-linux.py"
+      },
+      {
+        "from": "cursor-helper-linux.py"
       },
       {
         "from": "server-worker.cjs",
@@ -74,16 +78,20 @@
     ],
     "npmRebuild": false,
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         "nsis"
       ],
-      "signAndEditExecutable": false
+      "signExecutable": false
     },
     "nsis": {
       "oneClick": false,
-      "perMachine": false
+      "perMachine": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
     },
     "linux": {
+      "icon": "build/icons",
       "target": [
         "dir"
       ],
